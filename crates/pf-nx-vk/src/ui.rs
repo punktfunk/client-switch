@@ -81,8 +81,22 @@ impl UiLayer {
         draw(canvas);
     }
 
+    /// Sends Skia's work for the drawn layer to the queue, ending in `SHADER_READ_ONLY`. Call it
+    /// right after [`Self::draw`], before the frame waits for its vblank: the flush's CPU time
+    /// and the GPU time it submits then fall in the refresh's idle part, not after the late take,
+    /// whose budget counts only the composition. Raster has nothing to send here.
+    #[cfg_attr(not(feature = "skia-vulkan"), allow(unused_variables))]
+    pub fn submit(&mut self, dev: &GpuDevice) {
+        match self {
+            Self::Raster(_) => {}
+            #[cfg(feature = "skia-vulkan")]
+            Self::Gpu(g) => g.flush(dev),
+        }
+    }
+
     /// Makes the drawn layer readable as `SHADER_READ_ONLY` before `cmd` samples it: the
-    /// raster copy recorded into `cmd`, or Skia's own flush on the queue.
+    /// raster copy recorded into `cmd`. Skia's flush went out in [`Self::submit`], ahead of
+    /// `cmd` on the same queue.
     ///
     /// # Safety
     /// `cmd` is recording on `dev`, and the frame slot `frame` is not in flight.
@@ -91,7 +105,7 @@ impl UiLayer {
             // SAFETY: forwarded from the caller.
             Self::Raster(r) => unsafe { r.upload(dev, cmd, frame) },
             #[cfg(feature = "skia-vulkan")]
-            Self::Gpu(g) => g.flush(dev),
+            Self::Gpu(_) => {}
         }
     }
 
