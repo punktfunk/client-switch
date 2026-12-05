@@ -587,6 +587,9 @@ impl Display for Presenter {
 
         if self.ui_on {
             self.ui.draw(ui);
+            // Before the vblank wait: what Skia does here, on the CPU and on the GPU, stays out
+            // of the room the late take leaves, which counts only the composition.
+            self.ui.submit(&self.dev);
         }
         let period = Duration::from_nanos(self.refresh().period_ns());
         let presents = self.output.presents();

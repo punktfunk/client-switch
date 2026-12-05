@@ -46,7 +46,7 @@ pub enum Pacing {
 /// this past its take stalled, and tells nothing about the margin.
 const MARGIN: Duration = Duration::from_millis(3);
 /// The shortest the margin gets. Recording, the submit and the present take most of a
-/// millisecond, and a present that returns past the vblank leaves no frame queued to count.
+/// millisecond.
 const FLOOR: Duration = Duration::from_millis(1);
 /// The latest [`Pacing::Fixed`] takes its picture.
 const FIXED_CAP: Duration = Duration::from_millis(10);
@@ -107,7 +107,9 @@ pub(crate) struct Pace {
 /// The room the late take leaves between the GPU's slowest recent frame and the vblank, found in
 /// the stream. It starts at [`MARGIN`]. A run of [`RUN`] clean presents taken at it shrinks it by
 /// [`STEP`], never under [`FLOOR`]. A miss widens it past the margin that missed, never over
-/// [`MARGIN`], and it does not shrink to that margin again.
+/// [`MARGIN`], and it does not shrink to that margin again. A miss is a frame found queued at the
+/// next present, or a present that returned past the vblank it was taken for: that one leaves no
+/// frame queued, and the next wait loses a vblank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Margin {
     at: Duration,
@@ -157,6 +159,8 @@ struct Taken {
     margin: Duration,
     /// When the take was due.
     target: Instant,
+    /// The vblank the frame was taken for.
+    latch: Instant,
     /// Its present came more than [`MARGIN`] after `target`.
     stalled: bool,
 }
@@ -179,6 +183,8 @@ struct Window {
     /// The margin's steps shorter, its misses, and the frames queued after a stall.
     shorter: u32,
     missed: u32,
+    /// Of `missed`, the presents that returned past their vblank.
+    past: u32,
     stalled: u32,
 }
 
@@ -371,6 +377,7 @@ impl Pace {
             self.this = Some(Taken {
                 margin,
                 target,
+                latch: vblank + period,
                 stalled: false,
             });
         }
@@ -419,6 +426,15 @@ impl Pace {
             stalled: now > t.target + MARGIN,
             ..t
         });
+        // Past its vblank, the frame missed it whatever the queue says: work after the take that
+        // its room did not count.
+        if let Some(t) = this.filter(|t| now > t.latch) {
+            self.window.missed += 1;
+            self.window.past += 1;
+            if self.pacing == Pacing::Late {
+                self.margin.miss(t.margin);
+            }
+        }
         let prev = std::mem::replace(&mut self.prev, this);
         let (Some(prev), Some(this)) = (prev, this) else {
             return;
@@ -462,8 +478,8 @@ impl Pace {
             .last_room
             .map_or_else(|| "-".into(), |r| format!("{:.2} ms", ms(r)));
         let judged = format!(
-            "{} missed, {} queued after a stall, GPU room {room}",
-            w.missed, w.stalled
+            "{} missed ({} past the vblank), {} queued after a stall, GPU room {room}",
+            w.missed, w.past, w.stalled
         );
         let margin = match (vblank, self.pacing) {
             (true, Pacing::Late) => format!("; margin {:.2} ms, {} shorter, {judged}", ms(self.margin.at), w.shorter),
@@ -722,13 +738,32 @@ mod tests {
     #[test]
     fn a_stalled_present_is_no_miss() {
         let mut pace = streaming(Pacing::Late, Some(queued));
-        let stall = MARGIN + Duration::from_millis(1);
+        // Short of the vblank: SLOWEST is left between it and a take at the starting margin.
+        let stall = MARGIN + SLOWEST / 2;
         frame(&mut pace, stall, false);
         frame(&mut pace, Duration::ZERO, true);
         assert_eq!((pace.window.missed, pace.window.stalled), (0, 1));
         frame(&mut pace, Duration::ZERO, false);
         frame(&mut pace, stall, true);
         assert_eq!((pace.margin, pace.window.missed), (Margin::new(), 0));
+    }
+
+    /// A present that returns past the vblank it was taken for is a miss though nothing is found
+    /// queued: the margin widens past it. The fixed take counts it and keeps its margin.
+    #[test]
+    fn a_present_past_its_vblank_is_a_miss() {
+        let mut pace = streaming(Pacing::Late, Some(queued));
+        for _ in 0..=RUN {
+            frame(&mut pace, Duration::ZERO, false);
+        }
+        assert_eq!(pace.margin.at, MARGIN - STEP);
+        frame(&mut pace, MARGIN + SLOWEST * 2, false);
+        assert_eq!((pace.window.missed, pace.window.past), (1, 1));
+        assert_eq!((pace.margin.at, pace.margin.missed), (MARGIN, Some(MARGIN - STEP)));
+
+        let mut fixed = streaming(Pacing::Fixed, Some(queued));
+        frame(&mut fixed, PERIOD, false);
+        assert_eq!((fixed.margin, fixed.window.past), (Margin::new(), 1));
     }
 
     /// The fixed take counts its misses and keeps its margin, through clean runs too.
