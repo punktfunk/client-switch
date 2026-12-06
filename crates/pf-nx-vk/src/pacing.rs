@@ -96,6 +96,8 @@ pub(crate) struct Pace {
     margin: Margin,
     /// The GPU's room at the last take, for the report.
     last_room: Option<Duration>,
+    /// The last vblank a wait met or placed, for placing one a wait finds already past.
+    last_vblank: Option<Instant>,
     /// This frame's take, when it was a late one.
     this: Option<Taken>,
     /// The last frame's, judged at this frame's present.
@@ -183,6 +185,10 @@ struct Window {
     timeouts: u32,
     /// Waits that found their vblank already past: the work ahead of the wait outlasted it.
     past_wait: u32,
+    /// Of `past_wait`, the vblanks placed a period after the last, whose frames still took late.
+    placed: u32,
+    /// Takes due before they were asked for: the frame's work ran past its room.
+    overran: u32,
     bursts: [u32; BURST_MAX + 1],
     /// The margin's steps shorter, its misses, and the frames queued after a stall.
     shorter: u32,
@@ -212,6 +218,7 @@ impl Pace {
             burst: None,
             margin: Margin::new(),
             last_room: None,
+            last_vblank: None,
             this: None,
             prev: None,
             arrivals: Arrivals::new(),
@@ -234,6 +241,7 @@ impl Pace {
     /// stale vblank and no drain left from the menu's frames.
     pub fn set_streaming(&mut self, on: bool) {
         if on && !self.streaming {
+            self.last_vblank = None;
             self.drain = false;
             self.drained = false;
             self.burst = None;
@@ -296,6 +304,7 @@ impl Pace {
         self.this = None;
         self.prev = None;
         self.arrivals.reset();
+        self.last_vblank = None;
     }
 
     /// The frame's work ahead of the vblank wait took `took`: the fence, the UI layer and
@@ -306,9 +315,11 @@ impl Pace {
         }
     }
 
-    /// Waits for the next vblank when the loop paces on it: the instant it came, where the wait
-    /// blocked long enough to say. `None` paces this frame on the acquire, or the vblank fell
-    /// before the wait and its time is unknown.
+    /// Waits for the next vblank when the loop paces on it: the instant it came. A wait that finds
+    /// it already past, the work ahead of it having outlasted the refresh, places it a period after
+    /// the last one met, so the frame still takes late and latches where an on-time one would.
+    /// `None` paces this frame on the acquire: no event, a wait that timed out, or a vblank that
+    /// can't be placed (none met yet, or more than one gone by).
     pub fn wait(&mut self, period: Duration) -> Option<Instant> {
         let v = self.vsync()?;
         let timeout = u64::try_from((period * WAIT_PERIODS).as_nanos()).unwrap_or(u64::MAX);
@@ -328,12 +339,21 @@ impl Pace {
                 self.vsync = None;
                 tracing::warn!("presenter: no vblank in {QUIET_WAITS} waits running, paced by the acquire from here");
             }
+            self.last_vblank = None;
             return None;
         }
         self.quiet = 0;
-        let blocked = woke - start >= QUICK;
-        self.window.past_wait += u32::from(!blocked);
-        blocked.then_some(woke)
+        if woke - start >= QUICK {
+            self.last_vblank = Some(woke);
+            return Some(woke);
+        }
+        self.window.past_wait += 1;
+        self.last_vblank = self
+            .last_vblank
+            .map(|last| last + period)
+            .filter(|&at| at <= woke && woke - at < period);
+        self.window.placed += u32::from(self.last_vblank.is_some());
+        self.last_vblank
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -386,15 +406,20 @@ impl Pace {
                 room
             };
             let target = vblank + at;
-            if let Some(rest) = target.checked_duration_since(Instant::now()) {
-                std::thread::sleep(rest);
+            match target.checked_duration_since(Instant::now()) {
+                Some(rest) => {
+                    std::thread::sleep(rest);
+                    self.this = Some(Taken {
+                        margin,
+                        target,
+                        latch: vblank + period,
+                        stalled: false,
+                    });
+                }
+                // The work ahead of the take ran past its room: the picture goes at once, and
+                // what its present shows is no reading of the margin.
+                None => self.window.overran += 1,
             }
-            self.this = Some(Taken {
-                margin,
-                target,
-                latch: vblank + period,
-                stalled: false,
-            });
         }
         push(&mut self.window.taken, vblank.elapsed());
     }
@@ -513,7 +538,7 @@ impl Pace {
         let w = &mut self.window;
         let b = w.bursts;
         let line = format!(
-            "present[{}s]: {} frames {mode}; work before the wait {}; vblank wait {}, {} timed out, {} already past; acquire {}, {} under 1 ms; present {}; \
+            "present[{}s]: {} frames {mode}; work before the wait {}; vblank wait {}, {} timed out, {} already past ({} placed, {} past their take); acquire {}, {} under 1 ms; present {}; \
              {} found a frame queued, {} drained; picture taken {} after the vblank; quick acquires after a stall \
              0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}",
             WINDOW.as_secs(),
@@ -522,6 +547,8 @@ impl Pace {
             spread(&mut w.wait),
             w.timeouts,
             w.past_wait,
+            w.placed,
+            w.overran,
             spread(&mut w.acquire),
             w.quick,
             spread(&mut w.present),
@@ -696,7 +723,8 @@ mod tests {
     }
 
     /// One frame taken where its pacing puts it, its present `late` past the take, finding a
-    /// frame queued when `found`. Its present judges the frame before it.
+    /// frame queued when `found`. Its present judges the frame before it. The take is due a
+    /// moment ahead, so it sleeps rather than overruns, and is then moved `late` back.
     fn frame(pace: &mut Pace, late: Duration, found: bool) {
         pace.wait(PERIOD);
         let at = if pace.pacing == Pacing::Fixed {
@@ -704,7 +732,11 @@ mod tests {
         } else {
             PERIOD - SLOWEST - pace.margin.at
         };
-        pace.take(Instant::now() - at - late, PERIOD);
+        pace.take(Instant::now() + Duration::from_micros(100) - at, PERIOD);
+        if let Some(t) = &mut pace.this {
+            t.target -= late;
+            t.latch -= late;
+        }
         QUEUED.with(|q| q.set(found));
         pace.presented(Duration::ZERO);
     }
@@ -843,6 +875,32 @@ mod tests {
         pace.before_wait(Duration::from_millis(5));
         assert_eq!(pace.wait(PERIOD), None);
         assert_eq!((pace.window.past_wait, pace.window.before.len()), (1, 1));
+    }
+
+    /// A vblank that went by during the work ahead of the wait is placed a period after the last
+    /// one met, and the frame still takes late. Two gone by can't be placed.
+    #[test]
+    fn a_vblank_just_past_is_placed_a_period_on() {
+        let mut pace = streaming(Pacing::Late, None);
+        let last = Instant::now() - PERIOD - Duration::from_millis(2);
+        pace.last_vblank = Some(last);
+        assert_eq!(pace.wait(PERIOD), Some(last + PERIOD));
+        assert_eq!((pace.window.past_wait, pace.window.placed), (1, 1));
+        pace.last_vblank = Some(Instant::now() - PERIOD * 2 - Duration::from_millis(1));
+        assert_eq!(pace.wait(PERIOD), None);
+        assert_eq!((pace.window.past_wait, pace.window.placed), (2, 1));
+        assert_eq!(pace.wait(PERIOD), None, "nothing left to place from");
+    }
+
+    /// A take already due when asked for goes at once and leaves nothing for the margin to judge.
+    #[test]
+    fn a_take_past_its_room_is_not_judged() {
+        let mut pace = streaming(Pacing::Late, None);
+        pace.take(Instant::now() - PERIOD, PERIOD);
+        assert!(pace.this.is_none());
+        assert_eq!(pace.window.overran, 1);
+        pace.take(Instant::now(), PERIOD);
+        assert!(pace.this.is_some(), "a take in time is judged");
     }
 
     /// A present that finds a frame queued makes the next frame wait two vblanks; one that still
