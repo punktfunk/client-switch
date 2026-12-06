@@ -23,6 +23,7 @@ use crate::picture::{Picture, Planes, VideoSlot};
 use crate::pipelines::Pipelines;
 use crate::timer::GpuTimer;
 use crate::ui::{UiLayer, FRAMES};
+use crate::ui_times::UiTimes;
 
 /// Tonemap source peak for a PQ stream on this SDR output, in 203-nit units (~1000 nits).
 const TONEMAP_PEAK: f32 = 4.9;
@@ -100,6 +101,8 @@ pub struct Presenter {
     /// Each frame's command buffer on the GPU; `None` where the queue has no timestamps.
     timer: Option<GpuTimer>,
     pace: Pace,
+    /// The UI layer's CPU time while a stream shows.
+    ui_times: UiTimes,
 }
 
 // SAFETY: the read-back pointer maps memory this struct owns; the presenter lives on the main
@@ -218,6 +221,7 @@ impl Presenter {
             stale: false,
             timer,
             pace,
+            ui_times: UiTimes::new(),
         })
     }
 
@@ -586,12 +590,22 @@ impl Display for Presenter {
         }
 
         if self.ui_on {
+            let drawing = Instant::now();
             self.ui.draw(ui);
+            let submitting = Instant::now();
             // Before the vblank wait: what Skia does here, on the CPU and on the GPU, stays out
             // of the room the late take leaves, which counts only the composition.
             self.ui.submit(&self.dev);
+            if self.stream.is_some() {
+                self.ui_times.drawn(submitting - drawing, submitting.elapsed());
+            }
+        } else {
+            self.ui_times.off();
         }
         let period = Duration::from_nanos(self.refresh().period_ns());
+        if let Some(last) = self.last_present {
+            self.pace.before_wait(last.elapsed());
+        }
         let presents = self.output.presents();
         if presents {
             self.pace.announce();
@@ -714,6 +728,9 @@ impl Display for Presenter {
         if let Some(line) = self.pace.close(now).filter(|_| presents) {
             tracing::info!("{line}");
         }
+        if let Some(line) = self.ui_times.close(now) {
+            tracing::info!("{line}");
+        }
         if report.new_picture {
             if let (Some(p), Some(latch)) = (&self.current, latches) {
                 note_displayed(p, latch);
@@ -731,6 +748,7 @@ impl Display for Presenter {
             self.slot.clear();
             self.current = None;
             self.ui_on = true;
+            self.ui_times.reset();
         }
     }
 

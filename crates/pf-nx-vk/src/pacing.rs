@@ -18,8 +18,9 @@
 //! whose lateness counts, and the two frames queued hide the slow ones a tab change draws, which
 //! with one queued each repeat a refresh.
 //!
-//! `present[10s]` logs the waits, acquires and presents, the frames found queued, where the
-//! picture was taken, the margin, the arrivals, and the quick acquires after a stall.
+//! `present[10s]` logs the work ahead of each wait, the waits (and those that found their vblank
+//! already past), acquires and presents, the frames found queued, where the picture was taken,
+//! the margin, the arrivals, and the quick acquires after a stall.
 
 use std::time::{Duration, Instant};
 
@@ -64,9 +65,9 @@ const QUICK: Duration = Duration::from_millis(1);
 const WAIT_PERIODS: u32 = 3;
 /// Timed-out waits in a row after which every frame paces on the acquire.
 const QUIET_WAITS: u32 = 8;
-const WINDOW: Duration = Duration::from_secs(10);
+pub(crate) const WINDOW: Duration = Duration::from_secs(10);
 /// Samples a window keeps of each figure; ten seconds at 60 Hz is 600.
-const SAMPLES: usize = 1024;
+pub(crate) const SAMPLES: usize = 1024;
 /// Runs of quick acquires after a stall are counted up to this, the last bucket holding the rest.
 const BURST_MAX: usize = 4;
 
@@ -169,7 +170,8 @@ struct Taken {
 struct Window {
     since: Option<Instant>,
     frames: u32,
-    /// µs each.
+    /// µs each. `before`: the frame's work ahead of the wait.
+    before: Vec<u32>,
     wait: Vec<u32>,
     acquire: Vec<u32>,
     present: Vec<u32>,
@@ -179,6 +181,8 @@ struct Window {
     behind: u32,
     drained: u32,
     timeouts: u32,
+    /// Waits that found their vblank already past: the work ahead of the wait outlasted it.
+    past_wait: u32,
     bursts: [u32; BURST_MAX + 1],
     /// The margin's steps shorter, its misses, and the frames queued after a stall.
     shorter: u32,
@@ -212,6 +216,7 @@ impl Pace {
             prev: None,
             arrivals: Arrivals::new(),
             window: Window {
+                before: samples(),
                 wait: samples(),
                 acquire: samples(),
                 present: samples(),
@@ -293,6 +298,14 @@ impl Pace {
         self.arrivals.reset();
     }
 
+    /// The frame's work ahead of the vblank wait took `took`: the fence, the UI layer and
+    /// anything else since the last present. Kept while the loop paces on the vblank.
+    pub fn before_wait(&mut self, took: Duration) {
+        if self.vsync().is_some() {
+            push(&mut self.window.before, took);
+        }
+    }
+
     /// Waits for the next vblank when the loop paces on it: the instant it came, where the wait
     /// blocked long enough to say. `None` paces this frame on the acquire, or the vblank fell
     /// before the wait and its time is unknown.
@@ -318,7 +331,9 @@ impl Pace {
             return None;
         }
         self.quiet = 0;
-        (woke - start >= QUICK).then_some(woke)
+        let blocked = woke - start >= QUICK;
+        self.window.past_wait += u32::from(!blocked);
+        blocked.then_some(woke)
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -498,13 +513,15 @@ impl Pace {
         let w = &mut self.window;
         let b = w.bursts;
         let line = format!(
-            "present[{}s]: {} frames {mode}; vblank wait {}, {} timed out; acquire {}, {} under 1 ms; present {}; \
+            "present[{}s]: {} frames {mode}; work before the wait {}; vblank wait {}, {} timed out, {} already past; acquire {}, {} under 1 ms; present {}; \
              {} found a frame queued, {} drained; picture taken {} after the vblank; quick acquires after a stall \
              0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}",
             WINDOW.as_secs(),
             w.frames,
+            spread(&mut w.before),
             spread(&mut w.wait),
             w.timeouts,
+            w.past_wait,
             spread(&mut w.acquire),
             w.quick,
             spread(&mut w.present),
@@ -524,6 +541,7 @@ impl Pace {
         };
         *w = Window {
             since: Some(now),
+            before: keep(&mut w.before),
             wait: keep(&mut w.wait),
             acquire: keep(&mut w.acquire),
             present: keep(&mut w.present),
@@ -535,14 +553,14 @@ impl Pace {
 }
 
 /// Keeps `d` in µs while the window has room: the capacity is reserved once, so no frame allocates.
-fn push(v: &mut Vec<u32>, d: Duration) {
+pub(crate) fn push(v: &mut Vec<u32>, d: Duration) {
     if v.len() < SAMPLES {
         v.push(u32::try_from(d.as_micros()).unwrap_or(u32::MAX));
     }
 }
 
 /// `p50 … p95 … max … ms`, or `-` for none; sorts `v`.
-fn spread(v: &mut [u32]) -> String {
+pub(crate) fn spread(v: &mut [u32]) -> String {
     if v.is_empty() {
         return "-".into();
     }
@@ -810,6 +828,21 @@ mod tests {
         pace.set_streaming(false);
         assert_eq!(pace.wait(PERIOD), None);
         assert_eq!(MENU_WAITS.load(Ordering::Relaxed), 1);
+    }
+
+    /// A wait that does not block found its vblank already past, and the window counts it with
+    /// the work ahead of it; the menu, paced on the acquire, keeps neither.
+    #[test]
+    fn a_wait_that_does_not_block_found_its_vblank_past() {
+        let mut pace = streaming(Pacing::Late, None);
+        pace.before_wait(Duration::from_millis(20));
+        assert_eq!(pace.wait(PERIOD), None);
+        assert_eq!(pace.window.past_wait, 1);
+        assert_eq!(pace.window.before, vec![20_000]);
+        pace.set_streaming(false);
+        pace.before_wait(Duration::from_millis(5));
+        assert_eq!(pace.wait(PERIOD), None);
+        assert_eq!((pace.window.past_wait, pace.window.before.len()), (1, 1));
     }
 
     /// A present that finds a frame queued makes the next frame wait two vblanks; one that still
