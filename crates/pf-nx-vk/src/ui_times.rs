@@ -14,8 +14,9 @@ pub(crate) struct UiTimes {
     since: Option<Instant>,
     /// The layer was on in the last frame noted.
     on: bool,
-    /// Frames the layer was drawn in.
+    /// Frames the layer was drawn in, and those that kept the last drawing.
     frames: u32,
+    kept: u32,
     /// Times the layer turned on.
     opened: u32,
     /// µs each.
@@ -47,6 +48,11 @@ impl UiTimes {
         push(&mut self.submit, submit);
     }
 
+    /// A frame that kept the layer's last drawing.
+    pub fn kept(&mut self) {
+        self.kept += 1;
+    }
+
     /// A frame without the layer.
     pub fn off(&mut self) {
         self.on = false;
@@ -65,11 +71,13 @@ impl UiTimes {
             return None;
         }
         self.since = Some(now);
-        let line = (self.frames > 0).then(|| {
+        let line = (self.frames + self.kept > 0).then(|| {
             format!(
-                "ui[{}s]: {} frames with the layer, {} openings; draw {}; submit {}; first frame after an opening {}",
+                "ui[{}s]: {} frames drew the layer, {} kept it, {} openings; draw {}; submit {}; first frame after an \
+                 opening {}",
                 WINDOW.as_secs(),
                 self.frames,
+                self.kept,
                 self.opened,
                 spread(&mut self.draw),
                 spread(&mut self.submit),
@@ -77,6 +85,7 @@ impl UiTimes {
             )
         });
         self.frames = 0;
+        self.kept = 0;
         self.opened = 0;
         self.draw.clear();
         self.submit.clear();
@@ -115,9 +124,13 @@ mod tests {
         t.drawn(MS * 2, MS);
         assert_eq!(t.close(start + MS), None);
         let line = t.close(start + WINDOW).expect("a window with the layer logs");
-        assert!(line.starts_with("ui[10s]: 1 frames with the layer, 1 openings; draw p50 2.0"));
+        assert!(line.starts_with("ui[10s]: 1 frames drew the layer, 0 kept it, 1 openings; draw p50 2.0"));
         assert!(t.draw.is_empty() && t.frames == 0);
-        assert_eq!(t.close(start + WINDOW * 2), None, "no layer, no line");
+        t.kept();
+        assert!(t
+            .close(start + WINDOW * 2)
+            .is_some_and(|l| l.contains("0 frames drew the layer, 1 kept it")));
+        assert_eq!(t.close(start + WINDOW * 3), None, "no layer, no line");
     }
 
     /// A layer still on across windows is no new opening; one after the stream ends is.

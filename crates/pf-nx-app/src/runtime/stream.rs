@@ -435,6 +435,8 @@ fn stream(
     let mut load = None;
     let mut last_frame = Instant::now();
     let mut shown_holding = false;
+    // What the UI layer last drew from: the same again keeps that drawing.
+    let mut drawn_from = None;
 
     let next = loop {
         let events = app.system_events();
@@ -536,6 +538,10 @@ fn stream(
         // Stats off, no notice and the dial out of sight draw nothing: the layer is skipped.
         app.display
             .set_ui_layer(hud.tier != StatsVerbosity::Off || notice.is_some() || ring.damage() != 0);
+        // The dial's damage key changes every frame while it animates.
+        let from = Some((hud.generation(), notice.is_some(), ring.damage(), width, height));
+        app.display.keep_ui_layer(from == drawn_from);
+        drawn_from = from;
         let result = app.display.frame(&mut |canvas| {
             if let Some(fonts) = &fonts {
                 hud.draw(canvas, fonts, scale);
