@@ -23,6 +23,7 @@ use crate::picture::{Picture, Planes, VideoSlot};
 use crate::pipelines::Pipelines;
 use crate::timer::GpuTimer;
 use crate::ui::{UiLayer, FRAMES};
+use crate::ui_times::UiTimes;
 
 /// Tonemap source peak for a PQ stream on this SDR output, in 203-nit units (~1000 nits).
 const TONEMAP_PEAK: f32 = 4.9;
@@ -82,6 +83,11 @@ pub struct Presenter {
     ui: UiLayer,
     /// The UI layer is drawn and blended; a stream with an empty overlay turns it off.
     ui_on: bool,
+    /// The app asked to keep the layer's last drawing for the next frame.
+    ui_keep: bool,
+    /// The layer holds a drawing the next frame can keep: drawn since it last turned on, the
+    /// stream last changed, or the layer was last rebuilt.
+    ui_drawn: bool,
     slot: Arc<VideoSlot>,
     /// The slot's arrival times, drained at each take.
     arrivals: Vec<Instant>,
@@ -100,6 +106,8 @@ pub struct Presenter {
     /// Each frame's command buffer on the GPU; `None` where the queue has no timestamps.
     timer: Option<GpuTimer>,
     pace: Pace,
+    /// The UI layer's CPU time while a stream shows.
+    ui_times: UiTimes,
 }
 
 // SAFETY: the read-back pointer maps memory this struct owns; the presenter lives on the main
@@ -205,6 +213,8 @@ impl Presenter {
             frame: 0,
             ui,
             ui_on: true,
+            ui_keep: false,
+            ui_drawn: false,
             slot,
             arrivals: Vec::with_capacity(64),
             current: None,
@@ -218,6 +228,7 @@ impl Presenter {
             stale: false,
             timer,
             pace,
+            ui_times: UiTimes::new(),
         })
     }
 
@@ -284,6 +295,7 @@ impl Presenter {
             // SAFETY: the device is idle, so nothing reads the old layer.
             unsafe { self.ui.destroy(&dev) };
             self.ui = ui;
+            self.ui_drawn = false;
             tracing::info!("presenter: {}", self.ui.describe());
         }
         // SAFETY: the device is idle, so no set from this pool is in use.
@@ -585,13 +597,31 @@ impl Display for Presenter {
             self.rebuild()?;
         }
 
-        if self.ui_on {
+        let keep = std::mem::take(&mut self.ui_keep) && self.ui_drawn;
+        let drew_ui = self.ui_on && !keep;
+        if self.ui_on && keep {
+            if self.stream.is_some() {
+                self.ui_times.kept();
+            }
+        } else if self.ui_on {
+            let drawing = Instant::now();
             self.ui.draw(ui);
+            let submitting = Instant::now();
             // Before the vblank wait: what Skia does here, on the CPU and on the GPU, stays out
             // of the room the late take leaves, which counts only the composition.
             self.ui.submit(&self.dev);
+            self.ui_drawn = true;
+            if self.stream.is_some() {
+                self.ui_times.drawn(submitting - drawing, submitting.elapsed());
+            }
+        } else {
+            self.ui_drawn = false;
+            self.ui_times.off();
         }
         let period = Duration::from_nanos(self.refresh().period_ns());
+        if let Some(last) = self.last_present {
+            self.pace.before_wait(last.elapsed());
+        }
         let presents = self.output.presents();
         if presents {
             self.pace.announce();
@@ -660,7 +690,7 @@ impl Display for Presenter {
             if let Some(t) = &mut self.timer {
                 t.begin(&self.dev, cmd, f);
             }
-            if self.ui_on {
+            if drew_ui {
                 self.ui.finish(&self.dev, cmd, f);
             }
             self.compose(cmd, self.pipes.pass_out, self.framebuffers[index as usize], sets);
@@ -714,6 +744,9 @@ impl Display for Presenter {
         if let Some(line) = self.pace.close(now).filter(|_| presents) {
             tracing::info!("{line}");
         }
+        if let Some(line) = self.ui_times.close(now) {
+            tracing::info!("{line}");
+        }
         if report.new_picture {
             if let (Some(p), Some(latch)) = (&self.current, latches) {
                 note_displayed(p, latch);
@@ -725,17 +758,24 @@ impl Display for Presenter {
 
     fn set_stream(&mut self, on: bool, fit: Fit) {
         self.stream = on.then_some(fit);
+        self.ui_keep = false;
+        self.ui_drawn = false;
         self.pace.set_streaming(on);
         self.pace.reset_take();
         if !on {
             self.slot.clear();
             self.current = None;
             self.ui_on = true;
+            self.ui_times.reset();
         }
     }
 
     fn set_ui_layer(&mut self, on: bool) {
         self.ui_on = on;
+    }
+
+    fn keep_ui_layer(&mut self, keep: bool) {
+        self.ui_keep = keep;
     }
 
     fn read_back(&mut self) -> Result<Option<Rgba>> {

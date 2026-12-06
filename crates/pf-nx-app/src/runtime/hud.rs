@@ -23,6 +23,8 @@ pub(super) struct StatsOverlay {
     widest: Option<(f32, f32)>,
     taken: Option<Instant>,
     logged: Instant,
+    /// Steps with every change [`Self::draw`] would show.
+    generation: u64,
 }
 
 impl StatsOverlay {
@@ -35,6 +37,7 @@ impl StatsOverlay {
             widest: None,
             taken: None,
             logged: Instant::now(),
+            generation: 0,
         }
     }
 
@@ -42,6 +45,7 @@ impl StatsOverlay {
     pub fn cycle(&mut self) {
         self.tier = self.tier.next();
         self.taken = None;
+        self.generation += 1;
     }
 
     /// Whether [`Self::refresh`] takes a new window this frame.
@@ -57,8 +61,12 @@ impl StatsOverlay {
         }
         self.taken = Some(Instant::now());
         let snap = connected.hud_snapshot(decoder);
-        self.lines = hud::format(&snap, self.tier, self.advanced);
-        self.widest = None;
+        let lines = hud::format(&snap, self.tier, self.advanced);
+        if lines != self.lines {
+            self.lines = lines;
+            self.widest = None;
+            self.generation += 1;
+        }
         if self.logged.elapsed() < LOG_EVERY {
             return None;
         }
@@ -71,7 +79,13 @@ impl StatsOverlay {
         if local != self.local {
             self.local = local;
             self.widest = None;
+            self.generation += 1;
         }
+    }
+
+    /// Changes whenever what [`Self::draw`] shows does.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn texts(&self) -> impl Iterator<Item = (&str, Role)> {

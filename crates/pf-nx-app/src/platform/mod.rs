@@ -113,6 +113,11 @@ pub trait Display {
     /// overlay is empty, which spares a full-screen clear, flush and blend each frame.
     fn set_ui_layer(&mut self, _on: bool) {}
 
+    /// The next [`Self::frame`]'s UI layer would draw what the last one drew: the display may
+    /// keep that drawing instead of calling `ui`, sparing the layer's CPU and GPU work. It draws
+    /// anyway when it holds none. Asked per frame; the menu never asks.
+    fn keep_ui_layer(&mut self, _keep: bool) {}
+
     /// The last presented frame as tightly packed RGBA, for test-run bundles.
     fn read_back(&mut self) -> Result<Option<Rgba>>;
 }
