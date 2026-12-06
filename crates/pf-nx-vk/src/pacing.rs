@@ -63,6 +63,9 @@ const GPU_FRAMES: usize = 32;
 const QUICK: Duration = Duration::from_millis(1);
 /// A vsync wait gives up after this many refreshes, so sleep or a dead event never hangs a frame.
 const WAIT_PERIODS: u32 = 3;
+/// Refreshes since the last vblank a wait met within which one found past is still placed by that
+/// one's rhythm, about half a second: the period's error grows with each.
+const PLACE_PERIODS: u32 = 30;
 /// Timed-out waits in a row after which every frame paces on the acquire.
 const QUIET_WAITS: u32 = 8;
 pub(crate) const WINDOW: Duration = Duration::from_secs(10);
@@ -96,7 +99,7 @@ pub(crate) struct Pace {
     margin: Margin,
     /// The GPU's room at the last take, for the report.
     last_room: Option<Duration>,
-    /// The last vblank a wait met or placed, for placing one a wait finds already past.
+    /// The last vblank a wait met, whose rhythm places one a wait finds already past.
     last_vblank: Option<Instant>,
     /// This frame's take, when it was a late one.
     this: Option<Taken>,
@@ -185,7 +188,7 @@ struct Window {
     timeouts: u32,
     /// Waits that found their vblank already past: the work ahead of the wait outlasted it.
     past_wait: u32,
-    /// Of `past_wait`, the vblanks placed a period after the last, whose frames still took late.
+    /// Of `past_wait`, the vblanks placed by the last one met, whose frames still took late.
     placed: u32,
     /// Takes due before they were asked for: the frame's work ran past its room.
     overran: u32,
@@ -316,10 +319,11 @@ impl Pace {
     }
 
     /// Waits for the next vblank when the loop paces on it: the instant it came. A wait that finds
-    /// it already past, the work ahead of it having outlasted the refresh, places it a period after
-    /// the last one met, so the frame still takes late and latches where an on-time one would.
-    /// `None` paces this frame on the acquire: no event, a wait that timed out, or a vblank that
-    /// can't be placed (none met yet, or more than one gone by).
+    /// it already past, the work ahead of it having outlasted the refresh, places the latest one by
+    /// the rhythm of the last one met, so the frame still takes late and latches where an on-time
+    /// one would; a run of such frames keeps that rhythm. `None` paces this frame on the acquire:
+    /// no event, a wait that timed out, or a vblank that can't be placed (none met in the last
+    /// [`PLACE_PERIODS`]).
     pub fn wait(&mut self, period: Duration) -> Option<Instant> {
         let v = self.vsync()?;
         let timeout = u64::try_from((period * WAIT_PERIODS).as_nanos()).unwrap_or(u64::MAX);
@@ -348,12 +352,12 @@ impl Pace {
             return Some(woke);
         }
         self.window.past_wait += 1;
-        self.last_vblank = self
-            .last_vblank
-            .map(|last| last + period)
-            .filter(|&at| at <= woke && woke - at < period);
-        self.window.placed += u32::from(self.last_vblank.is_some());
-        self.last_vblank
+        let placed = self.last_vblank.and_then(|met| {
+            let gone = u32::try_from((woke - met).as_nanos() / period.as_nanos().max(1)).ok()?;
+            (1..=PLACE_PERIODS).contains(&gone).then(|| met + period * gone)
+        });
+        self.window.placed += u32::from(placed.is_some());
+        placed
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -877,19 +881,24 @@ mod tests {
         assert_eq!((pace.window.past_wait, pace.window.before.len()), (1, 1));
     }
 
-    /// A vblank that went by during the work ahead of the wait is placed a period after the last
-    /// one met, and the frame still takes late. Two gone by can't be placed.
+    /// A vblank that went by during the work ahead of the wait is placed by the rhythm of the last
+    /// one met, and the frame still takes late; so is the latest of several gone by, and the next
+    /// frame's, until the last one met is too old to place from.
     #[test]
-    fn a_vblank_just_past_is_placed_a_period_on() {
+    fn a_vblank_just_past_is_placed_by_the_last_met() {
         let mut pace = streaming(Pacing::Late, None);
-        let last = Instant::now() - PERIOD - Duration::from_millis(2);
-        pace.last_vblank = Some(last);
-        assert_eq!(pace.wait(PERIOD), Some(last + PERIOD));
+        let met = Instant::now() - PERIOD - Duration::from_millis(2);
+        pace.last_vblank = Some(met);
+        assert_eq!(pace.wait(PERIOD), Some(met + PERIOD));
         assert_eq!((pace.window.past_wait, pace.window.placed), (1, 1));
-        pace.last_vblank = Some(Instant::now() - PERIOD * 2 - Duration::from_millis(1));
-        assert_eq!(pace.wait(PERIOD), None);
-        assert_eq!((pace.window.past_wait, pace.window.placed), (2, 1));
-        assert_eq!(pace.wait(PERIOD), None, "nothing left to place from");
+        let met = Instant::now() - PERIOD * 2 - Duration::from_millis(1);
+        pace.last_vblank = Some(met);
+        assert_eq!(pace.wait(PERIOD), Some(met + PERIOD * 2), "the latest of two gone by");
+        assert_eq!(pace.wait(PERIOD), Some(met + PERIOD * 2), "a run keeps the rhythm");
+        assert_eq!((pace.window.past_wait, pace.window.placed), (3, 3));
+        pace.last_vblank = Some(Instant::now() - PERIOD * (PLACE_PERIODS + 1));
+        assert_eq!(pace.wait(PERIOD), None, "too old to place from");
+        assert_eq!((pace.window.past_wait, pace.window.placed), (4, 3));
     }
 
     /// A take already due when asked for goes at once and leaves nothing for the margin to judge.
