@@ -665,10 +665,12 @@ fn host_steps(dir: &Path, identity: &(String, String), out: &mut Out) -> Steps {
             &config.host,
             config.port,
             (&identity.0, &identity.1),
+            None,
             pin,
             "Switch probe",
             Duration::from_secs(60),
         )
+        .map(|paired| paired.host)
         .map_err(|e| e.to_string())
         .and_then(|fp| {
             std::fs::write(&fp_path, hex(&fp)).map_err(err)?;
