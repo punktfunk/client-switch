@@ -2,7 +2,8 @@
 //!
 //! - [`load`] / [`save`] read and write the whole [`Persisted`] document.
 //! - [`StateWriter`] is what the app actually saves through: off-thread, coalescing.
-//! - [`load_or_create_identity`] handles the PEM pair, which stays outside the document.
+//! - [`load_or_create_identity`] and [`load_or_create_pq_identity`] handle the PEM pairs, which
+//!   stay outside the document.
 pub mod console;
 mod identity;
 pub mod shared;
@@ -20,7 +21,7 @@ pub use crate::core::model::{
 };
 pub use crate::core::settings::NxSettings;
 pub use crate::services::paths::app_dir;
-pub use identity::load_or_create_identity;
+pub use identity::{load_or_create_identity, load_or_create_pq_identity, mgmt_certs, pq_identity_or_log, pq_offer};
 pub use pf_client_core::trust::Settings;
 pub use writer::StateWriter;
 
@@ -106,6 +107,19 @@ pub fn save(state: &Persisted) -> Result<()> {
     );
     let json = serde_json::to_string_pretty(state).context("serialize app state")?;
     crate::services::atomic::write(&path(), &json, "settings.json")
+}
+
+/// Keeps `pin` as the ML-DSA-87 pin of the host named `name` ([`Persisted::keep_pq_pin`]),
+/// straight to disk. For the stream, which runs after the menu's [`StateWriter`] has flushed
+/// and joined: no other writer holds the document then. A failed save is logged.
+pub fn keep_pq_pin(name: &[u8; 32], pin: punktfunk_core::client::PqPin) {
+    let mut state = load();
+    if !state.keep_pq_pin(name, pin) {
+        return;
+    }
+    if let Err(e) = save(&state) {
+        tracing::warn!(error = %format!("{e:#}"), "host's ML-DSA-87 pin not saved");
+    }
 }
 
 #[cfg(test)]

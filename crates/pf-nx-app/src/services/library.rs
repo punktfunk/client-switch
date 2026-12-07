@@ -83,33 +83,20 @@ pub fn agent(identity: &(String, String), pin: Option<[u8; 32]>) -> Result<ureq:
 
 /// [`agent`] with an explicit whole-request budget, for the one caller that cannot wait the
 /// default: the exit action, which the process blocks on while quitting.
+///
+/// The host is held to `pin`, and `identity` is presented
+/// ([`punktfunk_core::tls::client_auth_config`]): an ML-DSA-87 identity offers the host only
+/// ML-DSA-87, so the host answers with its ML-DSA-87 certificate. Callers pick both by
+/// [`crate::services::store::mgmt_certs`].
 pub fn agent_within(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
     budget: std::time::Duration,
 ) -> Result<ureq::Agent, LibraryError> {
-    use rustls::pki_types::pem::PemObject;
-    // Every failure below is this device's own PEMs or crypto setup, not the host's — the
-    // agent is built before anything is dialled.
-    let bad = |what: &str, e: &dyn std::fmt::Display| LibraryError::Identity(format!("{what}: {e}"));
-    // aws-lc-rs, matching punktfunk-core's QUIC for consistent crypto — the invariant this
-    // comment always claimed, now that core has moved off ring too. Naming a provider here
-    // (rather than letting rustls infer one) is also what keeps this path working if a second
-    // backend ever re-enters the tree: with both compiled, rustls declines to guess and the
-    // inferring constructors panic. `builder_with_provider` never has to guess.
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| bad("tls config", &e))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinVerify { pin }));
-    let cert = rustls::pki_types::CertificateDer::from_pem_slice(identity.0.as_bytes())
-        .map_err(|e| bad("client cert pem", &e))?;
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(identity.1.as_bytes())
-        .map_err(|e| bad("client key pem", &e))?;
-    let cfg = builder
-        .with_client_auth_cert(vec![cert], key)
-        .map_err(|e| bad("client auth", &e))?;
+    let verify = punktfunk_core::tls::PinVerify::new(pin);
+    // This device's own PEMs or crypto setup, not the host's: nothing is dialled yet.
+    let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
+        .map_err(|e| LibraryError::Identity(format!("client auth: {e}")))?;
 
     // WHY: ureq's TlsConfig doesn't hook custom fingerprint pinning, so the config above
     // (with `PinVerify` installed) goes through `services::pinned_tls` instead.
@@ -219,7 +206,9 @@ pub struct GamesLoaded {
     pub host: String,
     pub port: u16,
     pub mgmt_port: u16,
-    /// The pin the list was fetched under, so the covers that follow it are held to the same one.
+    /// The identity and pin the list was fetched under, so the covers that follow it go out on
+    /// the same ones.
+    pub identity: (String, String),
     pub fingerprint: Option<[u8; 32]>,
     pub result: Result<Vec<GameEntry>, LibraryError>,
 }
@@ -243,6 +232,7 @@ pub fn load_games_async(
                 host,
                 port,
                 mgmt_port,
+                identity,
                 fingerprint,
                 result,
             });
@@ -346,76 +336,11 @@ pub(crate) fn classify(e: ureq::Error) -> LibraryError {
 /// whatever the handshake decided.
 fn classify_tls(e: &rustls::Error) -> LibraryError {
     match e {
-        // The one rejection our own `PinVerify` (below) raises on a mismatch.
+        // The one rejection `punktfunk_core::tls::PinVerify` raises on a mismatch.
         rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure) => {
             LibraryError::PinMismatch
         }
         other => LibraryError::Tls(other.to_string()),
-    }
-}
-
-/// Fingerprint-pinning verifier — trust is the SHA-256 of the host's self-signed leaf
-/// cert (via `punktfunk_core::quic::endpoint::cert_fingerprint`, the same hash the
-/// QUIC session pinning uses), not a CA chain. The handshake signatures are still
-/// verified for real: skipping that would let an active MITM replay the host's
-/// (public) certificate and complete the handshake with its own key.
-#[derive(Debug)]
-struct PinVerify {
-    pin: Option<[u8; 32]>,
-}
-
-impl rustls::client::danger::ServerCertVerifier for PinVerify {
-    fn verify_server_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if let Some(expected) = self.pin {
-            let fp = punktfunk_core::quic::endpoint::cert_fingerprint(end_entity.as_ref());
-            if fp != expected {
-                return Err(rustls::Error::InvalidCertificate(
-                    rustls::CertificateError::ApplicationVerificationFailure,
-                ));
-            }
-        }
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
     }
 }
 

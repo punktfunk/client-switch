@@ -21,7 +21,7 @@ use pf_console_ui::{
     ConsoleCmd, ConsoleHandles, HostAction, HostRow, LibraryGame, LibraryPhase, PairPhase, PairStatus, RequestKey,
     SpeedPhase, Stale, WakeStatus,
 };
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 
 use crate::core::model::{GameEntry, KnownHost};
 use crate::services::discovery::{DiscoveredHost, Discovery};
@@ -63,7 +63,7 @@ struct PairOutcome {
     mgmt_port: Option<u16>,
     mac: Vec<String>,
     os: String,
-    result: Result<[u8; 32], String>,
+    result: Result<PairedHost, String>,
 }
 
 /// A catalog profile as the shell's chip.
@@ -87,6 +87,8 @@ struct SweepTarget {
     port: u16,
     mgmt: u16,
     fingerprint: Option<[u8; 32]>,
+    /// The ML-DSA-87 pin its record holds, which picks the certificates the calls go out with.
+    pq: Option<PqPin>,
     /// Ask its screens too: paired, and past [`SCREENS_EVERY`].
     screens: bool,
 }
@@ -116,6 +118,10 @@ pub(crate) struct Service {
     /// Where the sweep and a pick's read-back send a host's answer.
     screens_tx: Sender<(String, Option<Targets>)>,
     screens_rx: Receiver<(String, Option<Targets>)>,
+    /// What a speed test's dial changed of a host's ML-DSA-87 pin, by the host's name, for
+    /// this service to keep: a worker never holds the store.
+    pins_tx: Sender<([u8; 32], PqPin)>,
+    pins_rx: Receiver<([u8; 32], PqPin)>,
     sweep: Option<Receiver<Swept>>,
     last_sweep: Option<Instant>,
     /// When [`Self::tick`] last did its work — see [`SERVICE_EVERY`].
@@ -143,6 +149,7 @@ impl Service {
         // bring-up, not only when a host is forgotten here.
         store.with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
         let (screens_tx, screens_rx) = std::sync::mpsc::channel();
+        let (pins_tx, pins_rx) = std::sync::mpsc::channel();
         Self {
             handles,
             store,
@@ -154,6 +161,8 @@ impl Service {
             screens: HashMap::new(),
             screens_tx,
             screens_rx,
+            pins_tx,
+            pins_rx,
             sweep: None,
             last_sweep: None,
             last_tick: None,
@@ -185,7 +194,8 @@ impl Service {
         self.publish_rows();
     }
 
-    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing.
+    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing,
+    /// the pins speed tests kept.
     fn service(&mut self) {
         let arrived = self.discovery.as_mut().map(Discovery::poll).unwrap_or_default();
         for host in arrived {
@@ -200,6 +210,9 @@ impl Service {
         self.drain_games();
         self.drain_art();
         self.drain_pair();
+        for (name, pin) in self.pins_rx.try_iter() {
+            self.store.edit(|state| state.keep_pq_pin(&name, pin));
+        }
         if self.last_sweep.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
             self.start_sweep();
         }
@@ -385,8 +398,8 @@ impl Service {
                 req,
             } => self.start_pair(addr, port, req, move |addr, port, id| {
                 // Gated on somebody walking to their PC, so the long host budget.
-                NativeClient::pair(addr, port, (&id.0, &id.1), None, &pin, &device_name, budget::HOST_WAIT)
-                    .map(|paired| paired.host)
+                let pq = store::pq_offer();
+                NativeClient::pair(addr, port, (&id.0, &id.1), pq, &pin, &device_name, budget::HOST_WAIT)
                     .map_err(|e| crate::core::errors::pair_message(&e))
             }),
             // The host parks this console until its operator approves it or a `CancelPair` under
@@ -408,13 +421,12 @@ impl Service {
                             addr,
                             port,
                             (&id.0, &id.1),
-                            None,
+                            store::pq_offer(),
                             pin,
                             &device_name,
                             budget::HOST_WAIT,
                             Some(cancel),
                         )
-                        .map(|paired| paired.host)
                     })
                     .map_err(|e| crate::core::errors::access_message(&e))
                 });
@@ -555,17 +567,15 @@ impl Service {
         self.store.edit(|state| shared::set_pin(state, key, profile_id, pin));
     }
 
-    /// Drop the pinned certificate and keep the record: the next connect asks for a PIN
-    /// again, and the row's key changes with its fingerprint.
+    /// Drop the pinned certificate and the ML-DSA-87 pin, and keep the record: the next
+    /// connect asks for a PIN again, and the row's key changes with its fingerprint.
     fn unpair_host(&self, key: &str) {
         self.store.edit(|state| {
             let Some(i) = shared::find_known(&state.known_hosts, key) else {
                 tracing::warn!(%key, "console: unpair for an unknown host");
                 return false;
             };
-            let host = &mut state.known_hosts[i];
-            host.fp_hex.clear();
-            host.paired = false;
+            state.known_hosts[i].unpair();
             true
         });
     }
@@ -612,14 +622,8 @@ impl Service {
         self.handles.library.begin_fetch();
         // Dropping the old receivers cancels them.
         self.art = None;
-        let rx = library::load_games_async(
-            addr.to_string(),
-            port,
-            mgmt,
-            self.identity.clone(),
-            shared::parse_fp(fp_hex),
-            budget::REQUEST,
-        );
+        let (identity, pin) = self.mgmt_certs(fp_hex);
+        let rx = library::load_games_async(addr.to_string(), port, mgmt, identity, pin, budget::REQUEST);
         self.games = Some((req, rx));
     }
 
@@ -656,7 +660,7 @@ impl Service {
             loaded.host,
             loaded.mgmt_port,
             loaded.port,
-            self.identity.clone(),
+            loaded.identity,
             loaded.fingerprint,
             games,
         ));
@@ -699,7 +703,7 @@ impl Service {
         addr: String,
         port: u16,
         req: RequestKey,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<[u8; 32], String> + Send + 'static,
+        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, String> + Send + 'static,
     ) {
         let (name, mgmt_port, mac, os) = self.advert_facts(&addr, port);
         self.handles.console.set_pair(PairStatus {
@@ -745,8 +749,8 @@ impl Service {
             ));
         }
         let req = outcome.req.clone();
-        let fingerprint = match &outcome.result {
-            Ok(fp) => *fp,
+        let paired = match &outcome.result {
+            Ok(paired) => *paired,
             Err(e) => {
                 tracing::warn!("console: pairing failed: {e}");
                 let phase = PairPhase::Failed(e.clone());
@@ -755,7 +759,7 @@ impl Service {
             }
         };
         tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
-        let key = self.remember_paired(outcome, fingerprint);
+        let key = self.remember_paired(outcome, paired);
         let phase = PairPhase::Paired { key };
         self.handles.console.set_pair(PairStatus { req, phase });
     }
@@ -765,8 +769,8 @@ impl Service {
     pub(crate) fn pair_now(&mut self, addr: &str, port: u16, pin: &str, device_name: &str) -> Result<(), String> {
         let (name, mgmt_port, mac, os) = self.advert_facts(addr, port);
         let identity = (self.identity.0.as_str(), self.identity.1.as_str());
-        let fingerprint = NativeClient::pair(addr, port, identity, None, pin, device_name, budget::HOST_WAIT)
-            .map(|paired| paired.host)
+        let pq = store::pq_offer();
+        let paired = NativeClient::pair(addr, port, identity, pq, pin, device_name, budget::HOST_WAIT)
             .map_err(|e| crate::core::errors::pair_message(&e))?;
         tracing::info!("console: paired with {addr}:{port}");
         let outcome = PairOutcome {
@@ -777,15 +781,17 @@ impl Service {
             mgmt_port,
             mac,
             os,
-            result: Ok(fingerprint),
+            result: Ok(paired),
         };
-        self.remember_paired(outcome, fingerprint);
+        self.remember_paired(outcome, paired);
         Ok(())
     }
 
-    /// Save a host this console just paired with, returning its row key.
-    fn remember_paired(&mut self, outcome: PairOutcome, fingerprint: [u8; 32]) -> String {
-        let key = shared::host_key(&shared::hex(fingerprint), &outcome.addr, outcome.port);
+    /// Save a host this console just paired with, returning its row key. The record takes the
+    /// pairing's ML-DSA-87 pin, or loses an old one when the pairing answered none: a pairing
+    /// starts the pin over.
+    fn remember_paired(&mut self, outcome: PairOutcome, paired: PairedHost) -> String {
+        let key = shared::host_key(&shared::hex(paired.host), &outcome.addr, outcome.port);
         self.store.edit(|state| {
             // Only reaches a genuinely new host — `upsert_known_host` keeps an existing
             // record's bindings and collections.
@@ -801,7 +807,8 @@ impl Service {
                 },
                 ..KnownHost::default()
             };
-            record.set_fingerprint(fingerprint);
+            record.set_fingerprint(paired.host);
+            record.set_pq(paired.pq);
             if let Some(fresh) = store::upsert_known_host(&mut state.known_hosts, record) {
                 store::seed_new_host_profiles(fresh, &mut state.profiles);
             }
@@ -950,6 +957,7 @@ impl Service {
                     port: h.port,
                     mgmt: h.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
                     fingerprint: h.fingerprint(),
+                    pq: h.pq(),
                 }
             })
             .collect();
@@ -972,13 +980,14 @@ impl Service {
             .spawn(move || {
                 for t in targets {
                     let online = punktfunk_core::client::NativeClient::probe(&t.addr, t.port, budget::PROBE);
+                    let (id, pin) = store::mgmt_certs(&identity, t.fingerprint, t.pq);
                     // Only a paired host that answered has anything to say about power, and
                     // only that pairing's own access mask decides it.
-                    let rights = (online && t.fingerprint.is_some())
-                        .then(|| power::probe_rights(&t.addr, t.mgmt, &identity, t.fingerprint).ok())
+                    let rights = (online && pin.is_some())
+                        .then(|| power::probe_rights(&t.addr, t.mgmt, id, pin).ok())
                         .flatten();
                     if online && t.screens {
-                        let answer = screens::fetch(&t.addr, t.mgmt, &identity, t.fingerprint);
+                        let answer = screens::fetch(&t.addr, t.mgmt, id, pin);
                         let _ = screens_tx.send((t.key.clone(), answer));
                     }
                     if tx
@@ -1040,14 +1049,14 @@ impl Service {
     /// Write a Screen row's pick on a worker, then read the host's rows back. Only a refusal
     /// says anything: the pick itself shows on the card once the rows come back.
     fn set_screen(&self, addr: String, mgmt: u16, fp_hex: String, pick: Pick, label: String) {
-        let identity = self.identity.clone();
-        let pin = shared::parse_fp(&fp_hex);
+        let device = self.identity.0.clone();
+        let (identity, pin) = self.mgmt_certs(&fp_hex);
         let console = self.handles.console.clone();
         let tx = self.screens_tx.clone();
         std::thread::Builder::new()
             .name("pf-console-screen".into())
             .spawn(move || {
-                if let Err(e) = screens::put_pick(&addr, mgmt, &identity, pin, &pick) {
+                if let Err(e) = screens::put_pick(&addr, mgmt, &device, &identity, pin, &pick) {
                     tracing::warn!(?pick, "console: screen pick refused: {e}");
                     console.set_notice(pf_l10n::client::hostcard_action_failed(&label, e));
                 }
@@ -1057,6 +1066,15 @@ impl Service {
                 }
             })
             .ok();
+    }
+
+    /// The identity and pin a management call to the host the shell names by `fp_hex` goes out
+    /// with: the record's ML-DSA-87 pin decides ([`store::mgmt_certs`]).
+    fn mgmt_certs(&self, fp_hex: &str) -> ((String, String), Option<[u8; 32]>) {
+        let name = shared::parse_fp(fp_hex);
+        let held = name.and_then(|name| self.store.with(|s| s.pq_of(&name)));
+        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
+        (identity.clone(), pin)
     }
 
     /// Whether this host answered its last check. Unknown counts as down: a host that has never
@@ -1108,8 +1126,7 @@ impl Service {
     }
 
     fn host_action(&self, addr: String, mgmt: u16, fp_hex: &str, host_name: String, action_id: String, label: String) {
-        let identity = self.identity.clone();
-        let pin = shared::parse_fp(fp_hex);
+        let (identity, pin) = self.mgmt_certs(fp_hex);
         let console = self.handles.console.clone();
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
@@ -1133,14 +1150,14 @@ impl Service {
     /// Upload this console's log to one host.
     fn send_logs(&self, addr: String, mgmt: u16, fp_hex: &str, host_name: String) {
         // The shell offers the row on paired hosts only, so a missing pin is a stale row.
-        let Some(pin) = shared::parse_fp(fp_hex) else {
+        let (identity, Some(pin)) = self.mgmt_certs(fp_hex) else {
             return;
         };
         let target = HostTarget {
             name: host_name,
             addr,
             mgmt_port: mgmt,
-            identity: self.identity.clone(),
+            identity,
             pin,
         };
         let console = self.handles.console.clone();
@@ -1154,24 +1171,40 @@ impl Service {
     }
 
     /// Measure the path to one host and report phases. Shell has already raised takeover.
+    /// Only a dial pinned to a paired record here offers the ML-DSA-87 identity: that record
+    /// keeps what the host answers, which comes back over [`Self::pins_tx`].
     fn speed_test(&self, key: String, addr: String, port: u16, fp_hex: &str, host_name: String) {
         let identity = self.identity.clone();
         let pin = shared::parse_fp(fp_hex);
+        let held = pin.and_then(|name| {
+            self.store
+                .with(|s| s.known_hosts.iter().find(|h| h.is_named(&name)).map(|h| h.pq()))
+        });
+        let pq = held.map_or(Ok(None), |held| {
+            pf_client_core::trust::pq_trust_of(store::pq_identity_or_log(), held)
+        });
+        let pins = self.pins_tx.clone();
         let console = self.handles.console.clone();
         std::thread::Builder::new()
             .name("pf-console-speedtest".into())
             .spawn(move || {
                 // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
                 console.advance_speed(&key, SpeedPhase::Measuring);
-                let probe =
-                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, budget::SPEED_TEST, |o| {
+                let keep = |news| {
+                    if let Some(name) = pin {
+                        let _ = pins.send((name, news));
+                    }
+                };
+                let probe = pq.map_err(anyhow::Error::from).and_then(|pq| {
+                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, pq, keep, |o| {
                         console.advance_speed(
                             &key,
                             SpeedPhase::Progress {
                                 kbps: o.throughput_kbps,
                             },
                         )
-                    });
+                    })
+                });
                 match probe {
                     Ok(r) => {
                         let kbps = r.outcome.throughput_kbps;

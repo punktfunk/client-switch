@@ -18,16 +18,19 @@ pub(crate) fn fetch(addr: &str, mgmt_port: u16, identity: &(String, String), pin
         .flatten()
 }
 
-/// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's pick. `Err` is the
-/// phrase a notice frames: a refusal names its code, as the desktop's does.
+/// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's pick. `device` is
+/// this device's P-256 certificate, which names its row on the host whichever certificate the
+/// call presents. `Err` is the phrase a notice frames: a refusal names its code, as the
+/// desktop's does.
 pub(crate) fn put_pick(
     addr: &str,
     mgmt_port: u16,
+    device: &str,
     identity: &(String, String),
     pin: Option<[u8; 32]>,
     pick: &Pick,
 ) -> Result<(), String> {
-    let (path, body) = pick_request(&identity.0, pick).map_err(|e| e.to_string())?;
+    let (path, body) = pick_request(device, pick).map_err(|e| e.to_string())?;
     let agent = agent(identity, pin).map_err(|e| e.to_string())?;
     let url = format!("{}{path}", base_url(addr, mgmt_port));
     match agent
@@ -73,7 +76,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Answer>("null").unwrap(), None);
     }
 
-    /// A pick writes this device's own row: the screen, and a role's topology beside it.
+    /// A pick writes this device's own row, named by the P-256 certificate: the screen, and a
+    /// role's topology beside it.
     #[test]
     fn a_pick_writes_this_devices_row() {
         let (cert, _) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
@@ -85,6 +89,8 @@ mod tests {
         let (path, body) = pick_request(&cert, &role).unwrap();
         assert_eq!(path, format!("/api/v1/display/clients/{fp}"));
         assert_eq!(body, r#"{"screen":"own","topology":"extend"}"#);
+        let (pq, _) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
+        assert_ne!(pick_request(&pq, &role).unwrap().0, path, "the host names no row by it");
         let monitor = Pick {
             screen: DisplayTarget::Monitor("HDMI-A-1".into()),
             topology: None,

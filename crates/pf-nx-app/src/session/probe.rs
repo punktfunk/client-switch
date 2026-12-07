@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::{NativeClient, ProbeOutcome};
+use punktfunk_core::client::{NativeClient, PqPin, PqTrust, ProbeOutcome};
 use punktfunk_core::config::Mode;
 use punktfunk_core::{quic, PunktfunkError};
 
@@ -16,7 +16,7 @@ use punktfunk_core::{quic, PunktfunkError};
 ///
 /// `video_caps` matches a real session's (AES-GCM, which the console's CPU accelerates):
 /// `punktfunk-core` counts delivered bytes after decrypt, so the probe measures the cipher a
-/// stream uses.
+/// stream uses. `pq` is offered as a stream's is; the handshake has the speed test's budget.
 fn handshake_only(
     host: &str,
     port: u16,
@@ -24,7 +24,7 @@ fn handshake_only(
     video_codecs: u8,
     pin: Option<[u8; 32]>,
     identity: (String, String),
-    timeout: Duration,
+    pq: Option<PqTrust>,
 ) -> punktfunk_core::Result<NativeClient> {
     // The negotiated mode is irrelevant here (immediately dropped); a small 720p request keeps
     // the host from doing needless 4K/HEVC setup for a connection we close at once.
@@ -40,7 +40,8 @@ fn handshake_only(
         video_codecs,
         pin,
         identity: Some(identity),
-        ..punktfunk_core::client::ConnectParams::new(host, port, mode, timeout)
+        pq,
+        ..punktfunk_core::client::ConnectParams::new(host, port, mode, crate::services::budget::SPEED_TEST)
     })
 }
 
@@ -86,13 +87,15 @@ pub struct SpeedProbeResult {
 /// is never touched — the host builds a virtual output, but nothing is decoded or
 /// presented. Blocks; run it on a worker thread.
 ///
-/// `progress` is called with each partial poll so the UI can show the figure climbing.
+/// `progress` is called with each partial poll so the UI can show the figure climbing. `keep`
+/// gets what the handshake changed of the host's ML-DSA-87 pin, the moment it lands.
 pub fn run_speed_probe(
     host: &str,
     port: u16,
     identity: (String, String),
     pin: Option<[u8; 32]>,
-    timeout: Duration,
+    pq: Option<PqTrust>,
+    keep: impl FnOnce(PqPin),
     mut progress: impl FnMut(ProbeOutcome),
 ) -> Result<SpeedProbeResult> {
     let client = handshake_only(
@@ -104,9 +107,12 @@ pub fn run_speed_probe(
         quic::CODEC_HEVC | quic::CODEC_H264,
         pin,
         identity,
-        timeout,
+        pq,
     )
     .context("speed test connect")?;
+    if let Some(news) = client.pq_pin {
+        keep(news);
+    }
 
     // The negotiated session, logged before the burst: if a measurement comes back
     // empty, this line is what says whether the connection itself was sane.
