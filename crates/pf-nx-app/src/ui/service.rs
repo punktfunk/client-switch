@@ -210,9 +210,7 @@ impl Service {
         self.drain_games();
         self.drain_art();
         self.drain_pair();
-        for (name, pin) in self.pins_rx.try_iter() {
-            self.store.edit(|state| state.keep_pq_pin(&name, pin));
-        }
+        self.keep_pq_pins();
         if self.last_sweep.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
             self.start_sweep();
         }
@@ -234,6 +232,14 @@ impl Service {
     pub(crate) fn stop(&mut self) {
         if let Some(cancel) = self.wake_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
+        }
+        self.keep_pq_pins();
+    }
+
+    /// Save the ML-DSA-87 pins the speed tests sent back.
+    fn keep_pq_pins(&mut self) {
+        for (name, pin) in self.pins_rx.try_iter() {
+            self.store.edit(|state| state.keep_pq_pin(&name, Some(pin)));
         }
     }
 
@@ -808,10 +814,11 @@ impl Service {
                 ..KnownHost::default()
             };
             record.set_fingerprint(paired.host);
-            record.set_pq(paired.pq);
             if let Some(fresh) = store::upsert_known_host(&mut state.known_hosts, record) {
                 store::seed_new_host_profiles(fresh, &mut state.profiles);
             }
+            // Every record of the host: a pairing starts its pin over.
+            state.keep_pq_pin(&paired.host, paired.pq);
             true
         });
         // It answered a handshake a moment ago, so the pip should not wait for the next sweep.

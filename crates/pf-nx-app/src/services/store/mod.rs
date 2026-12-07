@@ -114,7 +114,7 @@ pub fn save(state: &Persisted) -> Result<()> {
 /// and joined: no other writer holds the document then. A failed save is logged.
 pub fn keep_pq_pin(name: &[u8; 32], pin: punktfunk_core::client::PqPin) {
     let mut state = load();
-    if !state.keep_pq_pin(name, pin) {
+    if !state.keep_pq_pin(name, Some(pin)) {
         return;
     }
     if let Err(e) = save(&state) {

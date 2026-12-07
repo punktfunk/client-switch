@@ -110,6 +110,9 @@ pub struct ConnectParams {
     pub pin: Option<[u8; 32]>,
     /// What this console holds of the host's ML-DSA-87 pin.
     pub pq: Option<PqPin>,
+    /// Whether the dial offers this console's ML-DSA-87 identity: only when a saved record names
+    /// the host, so the pin the host answers with is kept.
+    pub offer_pq: bool,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
     /// Handshake budget.
@@ -185,12 +188,15 @@ impl Negotiated {
 }
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
-/// It offers this console's ML-DSA-87 identity and dials the host's ML-DSA-87 pin once one is
-/// held. An identity that can't be read under a confirmed pin is `PairAgain`
-/// ([`pf_client_core::trust::pq_trust_of`]).
+/// A dial to a saved host offers this console's ML-DSA-87 identity and dials the host's
+/// ML-DSA-87 pin once one is held. An identity that can't be read under a confirmed pin is
+/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]).
 fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
-    let pq = pf_client_core::trust::pq_trust_of(crate::services::store::pq_identity_or_log(), params.pq)
-        .context("connect")?;
+    let identity = params
+        .offer_pq
+        .then(crate::services::store::pq_identity_or_log)
+        .flatten();
+    let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a

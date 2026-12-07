@@ -217,7 +217,7 @@ pub(super) fn run(app: &mut App, notice: Option<String>) -> Result<UiOutcome> {
             let (connected, pin) = handle.join();
             // Through this menu's writer, which flushes before the stream can save.
             if let Some(pin) = pin {
-                store.edit(|state| state.keep_pq_pin(&target.fingerprint, pin));
+                store.edit(|state| state.keep_pq_pin(&target.fingerprint, Some(pin)));
                 target.pq = Some(pin);
             }
             break 'ui UiOutcome::Launch(Box::new(ConnectOutcome {

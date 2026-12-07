@@ -22,12 +22,19 @@ pub fn load_or_create_identity() -> Result<(String, String)> {
 /// it as this console's pin once it answered the offer. Made at startup on the main thread;
 /// read once a process after that.
 pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
-    static PQ: OnceLock<(String, String)> = OnceLock::new();
     if let Some(pq) = PQ.get() {
         return Ok(pq);
     }
     let pq = identity_in(&super::app_dir(), MLDSA87)?;
     Ok(PQ.get_or_init(|| pq))
+}
+
+static PQ: OnceLock<(String, String)> = OnceLock::new();
+
+/// The ML-DSA-87 identity if this process already holds it. Never reads or makes the files, so a
+/// menu-thread caller doesn't stall after a failed load.
+pub fn pq_identity_loaded() -> Option<&'static (String, String)> {
+    PQ.get()
 }
 
 /// [`load_or_create_pq_identity`], with a failure logged and read as no identity.
@@ -43,16 +50,16 @@ pub fn pq_offer() -> Option<(&'static str, &'static str)> {
 }
 
 /// The identity and pin a management call to the host named `name` goes out with, `held` being
-/// the ML-DSA-87 pin its record holds: this console's ML-DSA-87 identity and that pin once one
-/// is held, else `p256` and the name ([`trust::mgmt_certs_of`]). A call with no name stays on
-/// P-256 with no pin.
+/// the ML-DSA-87 pin its record holds: this console's ML-DSA-87 identity, once this process
+/// holds it, and that pin once one is held, else `p256` and the name ([`trust::mgmt_certs_of`]).
+/// A call with no name stays on P-256 with no pin.
 pub fn mgmt_certs(
     p256: &(String, String),
     name: Option<[u8; 32]>,
     held: Option<PqPin>,
 ) -> (&(String, String), Option<[u8; 32]>) {
     let Some(name) = name else { return (p256, None) };
-    let pq = held.and_then(|_| pq_identity_or_log());
+    let pq = held.and_then(|_| pq_identity_loaded());
     let (identity, pin) = trust::mgmt_certs_of(p256, pq, name, held);
     (identity, Some(pin))
 }
@@ -81,10 +88,7 @@ fn identity_in(dir: &Path, (cert_file, key_file, generate): Pair) -> Result<(Str
             return Ok((cert, key));
         }
         // A first-run write torn by a power cut, say: it could never have connected.
-        tracing::warn!(
-            cert = cert_file,
-            "client identity on disk is unusable — generating a new one; hosts will need pairing again"
-        );
+        tracing::warn!(cert = cert_file, "unusable client identity replaced");
     }
     let (cert, key) = generate().context("generate identity")?;
     // Write-then-rename, as the document is: a cut mid-write must not leave a half PEM.

@@ -16,9 +16,11 @@ pub struct ConnectTarget {
     pub launch: Option<String>,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
-    /// What the host's record holds of its ML-DSA-87 pin. A dial offers this console's
-    /// ML-DSA-87 identity either way; whatever it changes is kept here and on the record.
+    /// What the host's record holds of its ML-DSA-87 pin. Whatever a dial changes is kept here
+    /// and on the record.
     pub pq: Option<PqPin>,
+    /// A saved, paired record names the host, so a pin the dial brings back has a place to go.
+    pub saved: bool,
 }
 
 /// One saved host: the record every punktfunk client stores (`trust::KnownHost`, flattened
@@ -165,8 +167,7 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Opti
 ///
 /// With no record at the advert's address, the record that pins `fp_hex` moves there. With
 /// one there that pins the same certificate, the others pinning it are dropped as
-/// duplicates, and the one kept takes a duplicate's ML-DSA-87 pin when it holds none. Returns
-/// whether anything changed.
+/// duplicates. Returns whether anything changed.
 pub fn follow_moved_host(
     hosts: &mut Vec<KnownHost>,
     fp_hex: &str,
@@ -179,12 +180,8 @@ pub fn follow_moved_host(
     }
     let stale =
         |h: &KnownHost| h.fp_hex == fp_hex && (h.addr.as_str(), h.port) != (addr, port) && !advertised(&h.addr, h.port);
-    match hosts.iter().position(|h| (h.addr.as_str(), h.port) == (addr, port)) {
-        Some(here) if hosts[here].fp_hex == fp_hex => {
-            if hosts[here].pq().is_none() {
-                let carried = hosts.iter().filter(|h| stale(h)).find_map(|h| h.pq());
-                hosts[here].set_pq(carried);
-            }
+    match hosts.iter().find(|h| (h.addr.as_str(), h.port) == (addr, port)) {
+        Some(here) if here.fp_hex == fp_hex => {
             let before = hosts.len();
             hosts.retain(|h| !stale(h));
             hosts.len() != before
@@ -417,14 +414,14 @@ impl Persisted {
         self.known_hosts.iter().find(|h| h.is_named(name)).and_then(|h| h.pq())
     }
 
-    /// Keeps `pin`, what a dial changed of the ML-DSA-87 pin of the host named `name`, on that
-    /// host's record. Returns whether the record changed; `false` when none names the host.
-    pub fn keep_pq_pin(&mut self, name: &[u8; 32], pin: PqPin) -> bool {
-        let Some(host) = self.known_hosts.iter_mut().find(|h| h.is_named(name)) else {
-            return false;
-        };
-        let changed = host.pq() != Some(pin);
-        host.set_pq(Some(pin));
+    /// Holds `pin` as the ML-DSA-87 pin of the host named `name`, on every record that names it:
+    /// records are kept per address, so one host can have two. Returns whether a record changed.
+    pub fn keep_pq_pin(&mut self, name: &[u8; 32], pin: Option<PqPin>) -> bool {
+        let mut changed = false;
+        for host in self.known_hosts.iter_mut().filter(|h| h.is_named(name)) {
+            changed |= host.pq() != pin;
+            host.set_pq(pin);
+        }
         changed
     }
 }
@@ -581,26 +578,6 @@ mod tests {
         assert_eq!(hosts.len(), 2);
     }
 
-    /// The record a duplicate is dropped for takes the duplicate's ML-DSA-87 pin when it holds
-    /// none: the host may already admit only that certificate.
-    #[test]
-    fn a_dropped_duplicate_leaves_its_pin_behind() {
-        let fp = "5a".repeat(32);
-        let quiet = |_: &str, _: u16| false;
-        let pin = PqPin::Confirmed([7; 32]);
-        let mut hosts = vec![paired_at("192.168.0.137", 0x5a), paired_at("192.168.0.10", 0x5a)];
-        hosts[0].set_pq(Some(pin));
-        assert!(follow_moved_host(&mut hosts, &fp, "192.168.0.10", 9777, quiet));
-        assert_eq!((hosts.len(), hosts[0].pq()), (1, Some(pin)));
-
-        let own = PqPin::Pending([8; 32]);
-        let mut hosts = vec![paired_at("192.168.0.137", 0x5a), paired_at("192.168.0.10", 0x5a)];
-        hosts[0].set_pq(Some(pin));
-        hosts[1].set_pq(Some(own));
-        assert!(follow_moved_host(&mut hosts, &fp, "192.168.0.10", 9777, quiet));
-        assert_eq!(hosts[0].pq(), Some(own));
-    }
-
     /// A pairing writes the pin it answered and clears an old one when it answered none. An
     /// unpaired re-add keeps the pin with the fingerprint, and unpairing drops both.
     #[test]
@@ -629,21 +606,26 @@ mod tests {
         assert_eq!((host.pq(), host.pq_confirmed), (None, false));
     }
 
-    /// A dial's pin lands on the record its name matches, in either hex case, and nowhere else.
+    /// A pin lands on every record its name matches, in either hex case, and nowhere else.
     #[test]
-    fn a_kept_pin_lands_on_the_named_record() {
+    fn a_kept_pin_lands_on_the_named_records() {
         let mut state = Persisted {
-            known_hosts: vec![paired_at("10.0.0.2", 0x11), paired_at("10.0.0.3", 0xab)],
+            known_hosts: vec![
+                paired_at("10.0.0.2", 0x11),
+                paired_at("10.0.0.3", 0xab),
+                paired_at("10.0.0.4", 0xab),
+            ],
             ..Persisted::default()
         };
         state.known_hosts[1].fp_hex.make_ascii_uppercase();
-        let pin = PqPin::Pending([9; 32]);
+        let pin = Some(PqPin::Pending([9; 32]));
         assert!(state.keep_pq_pin(&[0xab; 32], pin));
-        assert_eq!(state.known_hosts[1].pq(), Some(pin));
-        assert_eq!(state.known_hosts[0].pq(), None);
-        assert_eq!(state.pq_of(&[0xab; 32]), Some(pin));
+        let held = |state: &Persisted| state.known_hosts.iter().map(|h| h.pq()).collect::<Vec<_>>();
+        assert_eq!(held(&state), [None, pin, pin]);
+        assert_eq!(state.pq_of(&[0xab; 32]), pin);
         assert!(!state.keep_pq_pin(&[0xab; 32], pin), "unchanged");
-        assert!(state.keep_pq_pin(&[0xab; 32], PqPin::Confirmed([9; 32])));
+        assert!(state.keep_pq_pin(&[0xab; 32], None));
+        assert_eq!(held(&state), [None, None, None]);
         assert!(!state.keep_pq_pin(&[0x22; 32], pin), "no record names it");
     }
 }

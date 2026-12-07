@@ -123,6 +123,7 @@ pub(super) fn spawn(
                     identity,
                     pin: Some(target.fingerprint),
                     pq: target.pq,
+                    offer_pq: target.saved,
                     launch: target.launch,
                     profile: target.profile,
                     timeout: crate::services::budget::CONNECT,
@@ -219,6 +220,7 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         launch: want.launch,
         profile: want.profile,
         pq: state.pq_of(&fingerprint),
+        saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
     })
 }
 
@@ -278,8 +280,19 @@ mod tests {
         };
         let dialed = target(&state, want("10.0.0.2")).unwrap();
         assert_eq!((dialed.fingerprint, dialed.pq), ([0x11; 32], Some(pin)));
-        assert_eq!(target(&state, want("10.0.0.3")).unwrap().pq, None);
+        assert!(dialed.saved);
+        let unpinned = target(&state, want("10.0.0.3")).unwrap();
+        assert_eq!((unpinned.pq, unpinned.saved), (None, true));
         assert!(target(&state, want("10.0.0.9")).is_err());
+        let row = Launch {
+            fp_hex: shared::hex([0x33; 32]),
+            ..want("10.0.0.9")
+        };
+        let unsaved = target(&state, row).unwrap();
+        assert_eq!(
+            (unsaved.fingerprint, unsaved.pq, unsaved.saved),
+            ([0x33; 32], None, false)
+        );
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
