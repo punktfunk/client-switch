@@ -4,10 +4,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
+use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
 
-use crate::core::model::ConnectTarget;
+use crate::core::model::{ConnectTarget, Persisted};
 use crate::core::settings::NxSettings;
 use crate::platform::PadKind;
 use crate::services::power::ExitPlan;
@@ -28,8 +29,12 @@ impl PendingConnect {
         self.handle.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
-    pub(super) fn join(mut self) -> std::thread::Result<Result<session::Connected>> {
-        self.handle.take().expect("pending connect handle").join()
+    /// The connect's result, and what its dial changed of the host's ML-DSA-87 pin, which is
+    /// kept whether the connect landed or not.
+    pub(super) fn join(mut self) -> (Result<session::Connected>, Option<PqPin>) {
+        let joined = self.handle.take().expect("pending connect handle").join();
+        let connected = joined.unwrap_or_else(|_| Err(anyhow::anyhow!("the connect thread panicked")));
+        (connected, self.attempt.pq_pin())
     }
 }
 
@@ -117,6 +122,8 @@ pub(super) fn spawn(
                     audio_channels: settings.audio_channels,
                     identity,
                     pin: Some(target.fingerprint),
+                    pq: target.pq,
+                    offer_pq: target.saved,
                     launch: target.launch,
                     profile: target.profile,
                     timeout: crate::services::budget::CONNECT,
@@ -166,14 +173,6 @@ pub(super) fn start(
     pad: Option<PadKind>,
 ) -> Result<Started> {
     let state = store.snapshot();
-    let known = state
-        .known_hosts
-        .iter()
-        .find(|h| h.addr == want.addr && h.port == want.port);
-    let fingerprint = known
-        .and_then(crate::core::model::KnownHost::fingerprint)
-        .or_else(|| shared::parse_fp(&want.fp_hex))
-        .context("that host isn't paired with this console yet")?;
     let mut settings = shared::launch_settings(
         &state,
         &want.addr,
@@ -198,19 +197,36 @@ pub(super) fn start(
     if let Some(pad) = pad {
         settings.set_gamepad_type(super::pads::resolve_kind(settings.gamepad_type(), pad));
     }
-    let target = ConnectTarget {
+    let target = target(&state, want)?;
+    let handle = spawn(media, identity.clone(), target.clone(), settings.clone(), native)?;
+    Ok((handle, target, settings))
+}
+
+/// What a launch dials: the pin of the record at its address, else the one the shell sent, and
+/// the ML-DSA-87 pin of the record that pin names.
+fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
+    let known = state
+        .known_hosts
+        .iter()
+        .find(|h| h.addr == want.addr && h.port == want.port);
+    let fingerprint = known
+        .and_then(crate::core::model::KnownHost::fingerprint)
+        .or_else(|| shared::parse_fp(&want.fp_hex))
+        .context("that host isn't paired with this console yet")?;
+    Ok(ConnectTarget {
         host: want.addr,
         port: want.port,
         fingerprint,
         launch: want.launch,
         profile: want.profile,
-    };
-    let handle = spawn(media, identity.clone(), target.clone(), settings.clone(), native)?;
-    Ok((handle, target, settings))
+        pq: state.pq_of(&fingerprint),
+        saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
+    })
 }
 
 /// What to do to the selected host on the way out: only a host that answered its last
-/// reachability check, since a host already down costs the whole budget.
+/// reachability check, since a host already down costs the whole budget. The plan names the
+/// host; its certificates are read when it fires.
 pub(super) fn exit_plan(service: &Service, identity: &(String, String)) -> Option<ExitPlan> {
     let state = service.store.snapshot();
     let (host, port) = state.selected_host.clone()?;
@@ -224,7 +240,7 @@ pub(super) fn exit_plan(service: &Service, identity: &(String, String)) -> Optio
         addr: known.addr.clone(),
         mgmt_port: known.mgmt_port.unwrap_or(crate::services::library::DEFAULT_MGMT_PORT),
         identity: identity.clone(),
-        pin: Some(known.fingerprint()?),
+        name: known.fingerprint()?,
         action: known.exit_action,
     })
 }
@@ -232,6 +248,52 @@ pub(super) fn exit_plan(service: &Service, identity: &(String, String)) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A launch dials the record's ML-DSA-87 pin beside its name; a record without one, none.
+    #[test]
+    fn a_target_carries_the_records_pin() {
+        let record = |addr: &str, fp: u8| {
+            let mut h = crate::core::model::KnownHost {
+                shared: pf_client_core::trust::KnownHost {
+                    addr: addr.into(),
+                    port: 9777,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            h.set_fingerprint([fp; 32]);
+            h
+        };
+        let pin = PqPin::Confirmed([7; 32]);
+        let mut state = Persisted {
+            known_hosts: vec![record("10.0.0.2", 0x11), record("10.0.0.3", 0x22)],
+            ..Persisted::default()
+        };
+        state.known_hosts[0].set_pq(Some(pin));
+        let want = |addr: &str| Launch {
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: String::new(),
+            launch: None,
+            preset: None,
+            profile: None,
+        };
+        let dialed = target(&state, want("10.0.0.2")).unwrap();
+        assert_eq!((dialed.fingerprint, dialed.pq), ([0x11; 32], Some(pin)));
+        assert!(dialed.saved);
+        let unpinned = target(&state, want("10.0.0.3")).unwrap();
+        assert_eq!((unpinned.pq, unpinned.saved), (None, true));
+        assert!(target(&state, want("10.0.0.9")).is_err());
+        let row = Launch {
+            fp_hex: shared::hex([0x33; 32]),
+            ..want("10.0.0.9")
+        };
+        let unsaved = target(&state, row).unwrap();
+        assert_eq!(
+            (unsaved.fingerprint, unsaved.pq, unsaved.saved),
+            ([0x33; 32], None, false)
+        );
+    }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
     #[test]

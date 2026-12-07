@@ -224,6 +224,10 @@ pub fn run(platform: Platform) -> ! {
     let plan = match store::load_or_create_identity() {
         Ok(identity) => {
             app.identity = identity;
+            // Made here, before any worker can dial; without it every dial stays on P-256.
+            if let Err(e) = store::load_or_create_pq_identity() {
+                tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
+            }
             app.lifecycle.hide_splash();
             alternate(&mut app)
         }

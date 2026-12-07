@@ -213,11 +213,13 @@ pub(super) fn run(app: &mut App, notice: Option<String>) -> Result<UiOutcome> {
         }
 
         if connect.as_ref().is_some_and(|(h, ..)| h.is_finished()) {
-            let (handle, target, settings) = connect.take().expect("just checked");
-            let connected = match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err(anyhow::anyhow!("the connect thread panicked")),
-            };
+            let (handle, mut target, settings) = connect.take().expect("just checked");
+            let (connected, pin) = handle.join();
+            // Through this menu's writer, which flushes before the stream can save.
+            if let Some(pin) = pin {
+                store.edit(|state| state.keep_pq_pin(&target.fingerprint, Some(pin)));
+                target.pq = Some(pin);
+            }
             break 'ui UiOutcome::Launch(Box::new(ConnectOutcome {
                 connected,
                 target,

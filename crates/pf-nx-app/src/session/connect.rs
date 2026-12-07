@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic;
 
@@ -24,6 +24,8 @@ pub struct ConnectAttempt(std::sync::Mutex<AttemptState>);
 struct AttemptState {
     cancelled: bool,
     media_started: bool,
+    /// What the dial changed of the host's ML-DSA-87 pin, set before media setup.
+    pq_pin: Option<PqPin>,
 }
 
 impl ConnectAttempt {
@@ -33,6 +35,12 @@ impl ConnectAttempt {
         let mut state = self.0.lock().expect("connect attempt poisoned");
         state.cancelled = true;
         state.media_started
+    }
+
+    /// What the dial changed of the host's ML-DSA-87 pin, whether the connect landed or not:
+    /// the host may hold it already.
+    pub fn pq_pin(&self) -> Option<PqPin> {
+        self.0.lock().expect("connect attempt poisoned").pq_pin
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -100,6 +108,11 @@ pub struct ConnectParams {
     pub identity: (String, String),
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
+    /// What this console holds of the host's ML-DSA-87 pin.
+    pub pq: Option<PqPin>,
+    /// Whether the dial offers this console's ML-DSA-87 identity: only when a saved record names
+    /// the host, so the pin the host answers with is kept.
+    pub offer_pq: bool,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
     /// Handshake budget.
@@ -175,7 +188,15 @@ impl Negotiated {
 }
 
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
+/// A dial to a saved host offers this console's ML-DSA-87 identity and dials the host's
+/// ML-DSA-87 pin once one is held. An identity that can't be read under a confirmed pin is
+/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]).
 fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
+    let identity = params
+        .offer_pq
+        .then(crate::services::store::pq_identity_or_log)
+        .flatten();
+    let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
     NativeClient::connect(punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a
@@ -207,6 +228,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
         // Uncancelable: the connect has its own thread and the caller joins it.
@@ -239,10 +261,12 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
 }
 
 /// Connects to a punktfunk host and starts the media pipeline. Blocks until the handshake
-/// completes or `params.timeout` elapses.
+/// completes or `params.timeout` elapses. What the dial changed of the host's ML-DSA-87 pin is
+/// left on `attempt` ([`ConnectAttempt::pq_pin`]) before media setup can fail.
 pub fn connect(params: &ConnectParams, media: &Media, attempt: &ConnectAttempt) -> Result<Connected> {
     let negotiated = Negotiated::clamp(params);
     let client = Arc::new(dial(params, &negotiated)?);
+    attempt.0.lock().expect("connect attempt poisoned").pq_pin = client.pq_pin;
     log_handshake(&client, &negotiated);
 
     let stop = Arc::new(AtomicBool::new(false));
