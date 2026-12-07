@@ -280,10 +280,13 @@ pub struct TouchPoint {
 }
 
 /// What the host asked a pad to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PadFeedback {
     /// Motor levels, 0..=65535.
     Rumble { low: u16, high: u16 },
+    /// A game's Switch rumble report, `[left, right]`: both bands of each side at the game's
+    /// frequencies.
+    Hd([pf_client_core::switch_rumble::Bands; 2]),
 }
 
 /// Every pad the console reports. Polled by the input thread.

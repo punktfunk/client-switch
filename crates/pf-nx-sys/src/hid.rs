@@ -265,12 +265,22 @@ pub fn npad_target(slot: usize, s: &PadState) -> Option<(u32, u32)> {
     Some((slot as u32, tag))
 }
 
-/// The values for a style's vibration handles, `[left, right]` in: a single Joy-Con has one.
+/// The values for a style's vibration handles, `[left, right]` in. A single Joy-Con has one
+/// handle and plays each band from the side that drives it harder, so a one-sided rumble is felt.
 pub fn vibration_values(style: u32, v: [Vibration; 2]) -> ([HidVibrationValue; 2], usize) {
-    let (l, r) = (v[0].into(), v[1].into());
+    let (l, r): (HidVibrationValue, HidVibrationValue) = (v[0].into(), v[1].into());
     match style {
-        STYLE_JOY_LEFT => ([l, l], 1),
-        STYLE_JOY_RIGHT => ([r, r], 1),
+        STYLE_JOY_LEFT | STYLE_JOY_RIGHT => {
+            let low = if r.amp_low > l.amp_low { r } else { l };
+            let high = if r.amp_high > l.amp_high { r } else { l };
+            let one = HidVibrationValue {
+                amp_low: low.amp_low,
+                freq_low: low.freq_low,
+                amp_high: high.amp_high,
+                freq_high: high.freq_high,
+            };
+            ([one, one], 1)
+        }
         _ => ([l, r], 2),
     }
 }
@@ -550,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn vibration_clamps_and_picks_the_side() {
+    fn vibration_clamps_out_of_range_values() {
         let hot = Vibration {
             amp_low: 2.0,
             freq_low: 160.0,
@@ -570,8 +580,32 @@ mod tests {
             }
         );
         assert_eq!(v[1].amp_low, 0.0);
-        let (v, n) = vibration_values(STYLE_JOY_RIGHT, [hot, cold]);
-        assert_eq!((n, v[0].amp_low), (1, 0.0));
+    }
+
+    /// A single Joy-Con takes each band from the side that plays it louder.
+    #[test]
+    fn a_single_joy_con_plays_the_louder_side_per_band() {
+        let left = Vibration {
+            amp_low: 0.0,
+            freq_low: 160.0,
+            amp_high: 0.6,
+            freq_high: 300.0,
+        };
+        let right = Vibration {
+            amp_low: 0.8,
+            freq_low: 150.0,
+            amp_high: 0.2,
+            freq_high: 320.0,
+        };
+        let both = HidVibrationValue {
+            amp_low: 0.8,
+            freq_low: 150.0,
+            amp_high: 0.6,
+            freq_high: 300.0,
+        };
+        for style in [STYLE_JOY_LEFT, STYLE_JOY_RIGHT] {
+            assert_eq!(vibration_values(style, [left, right]), ([both, both], 1));
+        }
     }
 
     #[test]
