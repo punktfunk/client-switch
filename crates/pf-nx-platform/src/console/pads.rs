@@ -1,5 +1,6 @@
 //! `Pads` over hid: four player slots, the handheld Joy-Cons merged into the first, HD rumble
-//! on every pad's pair of actuators.
+//! on every pad's actuators: the host's motor levels on 160 and 320 Hz, or a game's own Switch
+//! rumble report at its frequencies.
 
 use pf_nx_app::platform::{HandheldGyro, Motion, PadFeedback, PadKind, PadSample, Pads, TouchPoint};
 use pf_nx_sys::hid::{self, Style, Vibration};
@@ -69,18 +70,24 @@ impl NxPads {
         })
     }
 
-    fn rumble(&mut self, slot: u8, low: u16, high: u16) {
-        let (amp_low, amp_high) = pad_map::rumble(low, high);
-        let v = Vibration {
-            amp_low,
-            freq_low: pad_map::RUMBLE_HZ.0,
-            amp_high,
-            freq_high: pad_map::RUMBLE_HZ.1,
-        };
-        if let Err(e) = self.pads.send_vibration(usize::from(slot), [v, v]) {
+    /// `[left, right]` onto the slot's actuators.
+    fn vibrate(&mut self, slot: u8, sides: [Vibration; 2]) {
+        if let Err(e) = self.pads.send_vibration(usize::from(slot), sides) {
             tracing::debug!("pad {slot}: rumble: {e:#}");
         }
     }
+}
+
+/// Motor levels onto both sides' 160 and 320 Hz bands.
+fn levels(low: u16, high: u16) -> [Vibration; 2] {
+    let (amp_low, amp_high) = pad_map::rumble(low, high);
+    let v = Vibration {
+        amp_low,
+        freq_low: pad_map::RUMBLE_HZ.0,
+        amp_high,
+        freq_high: pad_map::RUMBLE_HZ.1,
+    };
+    [v, v]
 }
 
 /// The pad the player holds, by its actual type (plan D9).
@@ -120,19 +127,28 @@ impl Pads for NxPads {
     }
 
     fn feedback(&mut self, slot: u8, feedback: &PadFeedback) {
-        let &PadFeedback::Rumble { low, high } = feedback;
+        let sides = match *feedback {
+            PadFeedback::Rumble { low, high } => levels(low, high),
+            PadFeedback::Hd(bands) => bands.map(|b| Vibration {
+                amp_low: b.amp_low,
+                freq_low: b.freq_low,
+                amp_high: b.amp_high,
+                freq_high: b.freq_high,
+            }),
+        };
+        let moving = sides.iter().any(|v| v.amp_low > 0.0 || v.amp_high > 0.0);
         let bit = 1u8.checked_shl(u32::from(slot)).unwrap_or(0);
-        if (low, high) != (0, 0) && self.rumbled & bit == 0 {
+        if moving && self.rumbled & bit == 0 {
             self.rumbled |= bit;
-            tracing::info!("pad {slot}: the host rumbles it, low {low} high {high}");
+            tracing::info!("pad {slot}: the host rumbles it, {feedback:?}");
         }
-        self.rumble(slot, low, high);
+        self.vibrate(slot, sides);
     }
 
     fn release_all(&mut self) {
         self.rumbled = 0;
         for slot in 0..PLAYERS {
-            self.rumble(slot, 0, 0);
+            self.vibrate(slot, levels(0, 0));
         }
     }
 

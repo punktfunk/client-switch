@@ -8,6 +8,7 @@ mod hud;
 mod menu;
 mod motion;
 pub mod pads;
+mod rumble;
 mod stream;
 pub mod testrun;
 mod touch;

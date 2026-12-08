@@ -24,13 +24,14 @@ use super::connect::{self, ConnectOutcome};
 use super::hud::StatsOverlay;
 use super::motion::MotionRouter;
 use super::pads::{key_event, resolve_kind, PadRouter, Routed, SLOTS};
+use super::rumble::Rumble;
 use super::testrun::Scenario;
 use super::touch::{Screen, TouchRouter};
 use super::{App, StreamOutcome};
 use crate::core::model::GamepadType;
 use crate::core::perf::Uplink;
 use crate::core::settings::{NxSettings, GYRO_CONTROLLER_KEY};
-use crate::platform::{Fit, PadFeedback, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
+use crate::platform::{Fit, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
 use crate::services::paths;
 use crate::session::{Connected, InputSender};
 
@@ -105,6 +106,7 @@ fn input_loop(
 ) -> Box<dyn Pads> {
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
+    let mut rumble = Rumble::default();
     let mut batch: Vec<PadSample> = Vec::new();
     let mut fingers: Vec<TouchPoint> = Vec::new();
     let mut wire = Vec::new();
@@ -158,6 +160,7 @@ fn input_loop(
         batch.clear();
         pads.poll(&mut batch);
         router.step(&batch, Instant::now(), dial_open, kind, &mut wire, &mut routed);
+        rumble.follow(pads.as_mut(), switch_pros(&batch, kind, input.client()));
         if !dial_open {
             let client = input.client();
             for pad in 0..SLOTS as u8 {
@@ -192,7 +195,7 @@ fn input_loop(
         for r in routed.drain(..) {
             let _ = tx.send(r);
         }
-        apply_feedback(pads.as_mut(), input);
+        apply_feedback(pads.as_mut(), input, &mut rumble);
         next += INPUT_PERIOD;
         let now = Instant::now();
         if next > now {
@@ -231,23 +234,41 @@ fn declared_pad(kind: GamepadType, pad: PadKind, client: &NativeClient) -> punkt
     }
 }
 
-/// The host's rumble, onto the pads. The plane drains every tick: a bounded plane left unread
-/// drops its newest events, including the zero that stops a motor.
-fn apply_feedback(pads: &mut dyn Pads, input: &InputSender) {
+/// Whether the host built the pad in each slot as a Switch Pro: the host's answer for a pad that
+/// declared the session's ask, the pad's own declaration for the rest.
+fn switch_pros(batch: &[PadSample], kind: GamepadType, client: &NativeClient) -> [bool; SLOTS] {
+    let built = |pad| match declared_pad(kind, pad, client) {
+        declared if declared == client.requested_gamepad => client.resolved_gamepad,
+        declared => declared,
+    };
+    std::array::from_fn(|slot| {
+        batch
+            .iter()
+            .any(|s| usize::from(s.slot) == slot && built(s.kind) == punktfunk_core::config::GamepadPref::SwitchPro)
+    })
+}
+
+/// The host's rumble, onto the pads: its HID output first, so a level that arrives with a slot's
+/// first Switch rumble report is skipped, then the motor levels. Each tick reads up to
+/// `FEEDBACK_BUDGET` from each plane: a bounded plane left unread drops its newest events,
+/// including the zero that stops a motor.
+fn apply_feedback(pads: &mut dyn Pads, input: &InputSender, rumble: &mut Rumble) {
     let client = input.client();
+    let now = Instant::now();
+    for _ in 0..FEEDBACK_BUDGET {
+        let Ok(hid) = client.next_hidout(Duration::ZERO) else {
+            break;
+        };
+        rumble.hidout(pads, hid, now);
+    }
     for _ in 0..FEEDBACK_BUDGET {
         let Ok(cmd) = client.next_rumble_command(Duration::ZERO) else {
             break;
         };
         let Ok(slot) = u8::try_from(cmd.pad) else { continue };
-        pads.feedback(
-            slot,
-            &PadFeedback::Rumble {
-                low: cmd.low,
-                high: cmd.high,
-            },
-        );
+        rumble.levels(pads, slot, cmd.low, cmd.high);
     }
+    rumble.tick(pads, now);
 }
 
 /// What the main loop decided this frame.
