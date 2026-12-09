@@ -1,10 +1,10 @@
 //! A decoded picture on its way from a decode lane to the presenter, the slot between them, and
 //! the NV12 upload that turns a CPU picture into one.
 //!
-//! Under the latency intent the slot holds one picture, newest wins: a lane that outruns the
-//! display overwrites, and the presenter takes whatever is newest at its vblank. Under smoothness
-//! it is a short queue: each picture waits for its due time and they go out in order, so two that
-//! land in one refresh are shown on two instead of one replacing the other. A picture keeps its
+//! The slot shows pictures in order and lets one wait: two that land in one refresh are shown on
+//! two, where the newer replacing the older leaves a refresh without a picture and a picture
+//! unseen. Under the latency intent a picture is shown as soon as a take finds it, and a third
+//! replaces the oldest. Under smoothness each waits for its due time first. A picture keeps its
 //! planes alive through `hold` until the last frame that sampled it has finished on the GPU.
 
 use std::collections::VecDeque;
@@ -67,12 +67,12 @@ pub struct VideoSlot {
 }
 
 impl VideoSlot {
-    /// `0` is the latency intent, newest wins; `1..=3` is the smoothness budget in frames.
+    /// `0` is the latency intent; `1..=3` is the smoothness budget in frames.
     pub fn set_smoothing(&self, frames: usize) {
         self.lock().set_smoothing(frames);
     }
 
-    /// Queues `picture`; under the latency intent it replaces whatever was not taken yet.
+    /// Queues `picture`; under the latency intent it replaces the oldest of two not taken yet.
     pub fn publish(&self, picture: Picture) {
         let due = picture.due;
         let mut q = self.lock();
@@ -95,10 +95,8 @@ impl VideoSlot {
     pub fn take(&self, latch: Instant) -> Option<Arc<Picture>> {
         let mut q = self.lock();
         let picture = q.take(latch);
-        if q.smoothing > 0 {
-            if let Some(w) = q.window.close(latch) {
-                tracing::info!("{}", w.line());
-            }
+        if let Some(w) = q.window.close(latch) {
+            tracing::info!("{}", w.line());
         }
         picture
     }
@@ -123,10 +121,11 @@ const MAX_SMOOTHING: usize = 3;
 /// Pictures a smoothing queue holds past its budget: the pacing's own cushion, up to a period,
 /// and one picture of slack before the oldest is dropped.
 const SMOOTHING_SLACK: usize = 2;
-/// Takes in a row with a second due picture waiting before the slot skips one. A burst on the
-/// wire leaves that picture standing for the rest of the session, a refresh of latency at every
-/// budget (log of 2026-11-02: one left behind on 571 of 598 takes, no take ever held for a due).
-/// Due times straddling a vblank leave one now and then, never half a second running.
+/// Pictures the latency intent keeps: the next one shown, and one waiting behind it.
+const LATENCY_QUEUED: usize = 2;
+/// Takes in a row with a second due picture waiting before the slot skips one: half a second at
+/// 60 Hz. A burst on the wire leaves that picture standing for the rest of the session, a refresh
+/// of latency. Arrivals straddling the take leave one now and then, never half a second running.
 const STANDING_TAKES: u32 = 30;
 /// The most pictures the slot ever holds.
 const MAX_QUEUED: usize = MAX_SMOOTHING + SMOOTHING_SLACK;
@@ -137,7 +136,7 @@ const MAX_ARRIVALS: usize = 64;
 /// keep at zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drops {
-    /// Passed over for a newer one: newest wins, or a smoothing backlog caught up.
+    /// Passed over for a newer one: a third arrived, or a backlog caught up.
     pub replaced: u32,
     /// Pushed out of a full smoothing queue.
     pub overflow: u32,
@@ -146,9 +145,9 @@ pub struct Drops {
 /// How often the slot reports how its pictures met their due times.
 const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// One window of the smoothing slot's takes: whether a due time ever held a picture back, how
-/// late the ones taken were against it, and how many waited behind each. A standing picture
-/// behind every take is a refresh of latency the budget did not ask for.
+/// One window of the slot's takes: whether a due time ever held a picture back, how late the ones
+/// taken were against it, and how many waited behind each. A standing picture behind every take
+/// is a refresh of latency nothing asked for.
 #[derive(Default)]
 struct Window {
     since: Option<Instant>,
@@ -221,12 +220,12 @@ impl Window {
 /// The slot's rule, apart from the pictures, so the tests drive it with plain values.
 struct Queue<T> {
     items: VecDeque<(Option<Instant>, T)>,
-    /// `0`: newest wins.
+    /// `0`: the latency intent, which reads no due time.
     smoothing: usize,
     drops: Drops,
-    /// Smoothing only: takes in a row that left a due picture waiting.
+    /// Takes in a row that left a due picture waiting.
     standing: u32,
-    /// Smoothing only: the takes since the last report.
+    /// The takes since the last report.
     window: Window,
     /// When each picture since the presenter last looked reached the slot.
     arrivals: Vec<Instant>,
@@ -252,33 +251,30 @@ impl<T> Queue<T> {
     }
 
     fn push(&mut self, due: Option<Instant>, item: T) {
-        if self.smoothing == 0 {
-            self.drops.replaced += self.items.len() as u32;
-            self.items.clear();
-        }
         self.items.push_back((due, item));
         self.trim();
     }
 
-    /// Newest wins ignores `due`. Smoothing shows the oldest picture due by `latch` and lets one
-    /// more due wait for the next vblank: due times that straddle a vblank then take one refresh
-    /// each. A third due is a backlog, and its oldest are dropped so latency stays the budget.
-    /// A second due left waiting [`STANDING_TAKES`] takes running is one too, and is skipped.
-    /// More waiting than the budget holds means the due times run ahead of the arrivals, and the
-    /// oldest goes out early.
+    /// Shows the oldest picture due and lets one more due wait for the next vblank: two that
+    /// straddle a vblank then take one refresh each. The latency intent reads every picture as
+    /// due; smoothing reads `due` against `latch`. A third due is a backlog, and its oldest are
+    /// dropped so latency stays the budget. A second due left waiting [`STANDING_TAKES`] takes
+    /// running is one too, and is skipped. More waiting than a smoothing budget holds means the
+    /// due times run ahead of the arrivals, and the oldest goes out early.
     fn take(&mut self, latch: Instant) -> Option<T> {
-        if self.smoothing == 0 {
-            return self.items.pop_back().map(|(_, item)| item);
-        }
-        let due = self
-            .items
-            .iter()
-            .take_while(|(due, _)| due.is_none_or(|d| d <= latch))
-            .count();
-        // After a network stall the pacing can re-anchor late, putting every due time past what
-        // the queue holds: waiting for them trimmed each picture unseen while the screen stood
-        // still for seconds (smoothing log of 2026-10-31, 151 trimmed in one window).
-        let due = due.max(self.items.len().saturating_sub(self.smoothing + 1));
+        let due = if self.smoothing == 0 {
+            self.items.len()
+        } else {
+            let due = self
+                .items
+                .iter()
+                .take_while(|(due, _)| due.is_none_or(|d| d <= latch))
+                .count();
+            // After a network stall the pacing can re-anchor late, putting every due time past
+            // what the queue holds: waiting for them trims each picture unseen while the screen
+            // stands still for seconds.
+            due.max(self.items.len().saturating_sub(self.smoothing + 1))
+        };
         if due == 0 {
             self.window.held += u32::from(!self.items.is_empty());
             return None;
@@ -303,15 +299,17 @@ impl<T> Queue<T> {
         self.standing = 0;
     }
 
+    /// Drops the oldest past what the intent keeps. The latency intent counts it replaced: the
+    /// newer picture is shown in its place.
     fn trim(&mut self) {
-        let cap = if self.smoothing == 0 {
-            1
+        let (cap, drops) = if self.smoothing == 0 {
+            (LATENCY_QUEUED, &mut self.drops.replaced)
         } else {
-            self.smoothing + SMOOTHING_SLACK
+            (self.smoothing + SMOOTHING_SLACK, &mut self.drops.overflow)
         };
         while self.items.len() > cap {
             self.items.pop_front();
-            self.drops.overflow += 1;
+            *drops += 1;
         }
     }
 }
@@ -724,15 +722,61 @@ mod tests {
         t0 + Duration::from_millis(ms)
     }
 
+    /// The latency intent reads no due time, shows two pictures of one refresh on two, and
+    /// lets a third replace the oldest.
     #[test]
-    fn newest_wins_under_the_latency_intent() {
+    fn the_latency_intent_shows_in_order_and_lets_one_wait() {
         let t0 = Instant::now();
         let mut q = Queue::default();
         q.push(Some(ms(t0, 500)), 1);
         q.push(Some(ms(t0, 500)), 2);
-        assert_eq!(q.take(t0), Some(2), "the due time is not read");
+        assert_eq!(q.take(t0), Some(1), "the due time is not read");
+        assert_eq!(q.take(t0), Some(2));
         assert_eq!(q.take(t0), None);
+        assert_eq!(q.drops, Drops::default());
+        for i in 3..=5 {
+            q.push(None, i);
+        }
+        assert_eq!(q.take(t0), Some(4), "a third replaced the oldest");
         assert_eq!((q.drops.replaced, q.drops.overflow), (1, 0));
+    }
+
+    /// Arrivals straddling the take: every other picture lands just after it, with the next.
+    /// Each is shown, where the newer replacing the older lost one picture in two.
+    #[test]
+    fn arrivals_straddling_the_take_lose_no_picture() {
+        let t0 = Instant::now();
+        let mut q = Queue::default();
+        let mut shown = Vec::new();
+        for i in 0..200_u64 {
+            if i % 2 == 1 {
+                q.push(None, i - 1);
+                q.push(None, i);
+            }
+            shown.extend(q.take(t0));
+        }
+        shown.extend(q.take(t0));
+        assert_eq!(shown, (0..200).collect::<Vec<_>>());
+        assert_eq!(q.drops, Drops::default());
+    }
+
+    /// One late picture leaves the next waiting behind every take: the slot skips one to end
+    /// the refresh of latency that is.
+    #[test]
+    fn the_latency_intent_skips_a_standing_backlog() {
+        let t0 = Instant::now();
+        let mut q = Queue::default();
+        q.push(None, 0);
+        let mut shown = Vec::new();
+        for i in 1..=u64::from(STANDING_TAKES) + 2 {
+            q.push(None, i);
+            shown.extend(q.take(t0));
+        }
+        let skip = STANDING_TAKES as usize - 1;
+        assert_eq!(shown[skip - 1], skip as u64 - 1);
+        assert_eq!(shown[skip], skip as u64 + 1, "one picture skipped");
+        assert_eq!(q.items.len(), 0, "nothing stands behind the take after it");
+        assert_eq!((q.drops.replaced, q.window.caught_up), (1, 1));
     }
 
     #[test]

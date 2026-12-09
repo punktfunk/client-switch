@@ -348,7 +348,7 @@ impl Pace {
     }
 
     /// The pictures that reached the slot since the last take, against the vblank at `vblank`.
-    /// `latency`: the slot runs newest wins, the intent whose arrivals the report reads.
+    /// `latency`: the slot runs the latency intent, whose arrivals the report reads.
     pub fn arrived(&mut self, vblank: Instant, period: Duration, arrivals: &[Instant], latency: bool) {
         if latency {
             self.arrivals.note(vblank, period, arrivals);

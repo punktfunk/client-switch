@@ -3,8 +3,8 @@
 //! layer over it (unless a stream switched that layer off), and presents at the next vblank, one
 //! frame queued at most where the display has a vsync event ([`crate::pacing`]).
 //!
-//! Pictures arrive from the decode lanes through a [`VideoSlot`]: newest wins, and the last one
-//! shown is drawn again until a newer one arrives. A picture stays alive until the frame that
+//! Pictures arrive from the decode lanes through a [`VideoSlot`], in order, and the last one
+//! shown is drawn again until the next arrives. A picture stays alive until the frame that
 //! sampled it has finished on the GPU. A swapchain the window outgrew (a dock change, or the
 //! driver's out-of-date) is rebuilt before the next frame, UI layer included.
 

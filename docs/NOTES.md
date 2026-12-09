@@ -297,5 +297,13 @@ record their clocks; the numbers below are under that profile unless an item say
     60 unseen a window, end to end 34.8 ms p50 and 39.5 p95.
   - With the title no longer asking for a 320 Mb/s burst, every session opened at 8.3 Mb/s and
     climbed; the ramps proved 52 to 77 Mb/s.
+- The three rounds' logs read for pictures never shown (2026-12-09; the logs are on PR 38).
+  Under Lowest latency 20,625 of 257,785 decoded pictures were replaced unseen, 8.0%: 1.9% to
+  13.9% by session. A window lost 2 to 8 of 600 while the arrivals' band centre sat 5 ms or
+  more from the take, and up to 190 while it sat within 1 ms, a quarter of them, with as many
+  refreshes showing the old picture again. No take missed its vblank in any session. The
+  Smoothness session lost 1.1%. A due time held 35 of its 17,291 takes: a picture left the
+  decoder 0.6 ms before its due time in the median window, so its slot did little but show
+  pictures in order with one waiting.
   - The graphics driver service took 120 GPU requests a second, 59 to NVDEC and 419 event
     waits, 0.5%, 3.0% and 1.7% of the window.

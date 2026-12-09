@@ -275,7 +275,9 @@ microseconds a datagram, so what counts is how many datagrams cross it.
   the margin is charged for: set the clocks before the launch.
 - **The take does not move for the arrivals.** The host's frame clock and the panel's drift
   apart, so the arrivals walk through the refresh. While their band sits on the take, some
-  pictures show a refresh late and others never. The round's build moved the take before the
+  pictures show a refresh late and, until the slot showed them in order
+  ([below](#pictures-in-order-what-changed-and-how-to-test)), others never. The round's build
+  moved the take before the
   band then. Every frame latches at the vblank after its take, so the move showed no picture
   sooner and sent each one the take would have caught a refresh later: at 1785 MHz, 16.7 ms
   more to the glass for 4 pictures in 600 no longer replaced (NOTES, 2026-11-29). The take
@@ -324,6 +326,36 @@ microseconds a datagram, so what counts is how many datagrams cross it.
 
 A round at stock clocks matters most: every number in issue 30 at 1785 MHz hides what fewer
 datagrams buy.
+
+### Pictures in order: what changed and how to test
+
+Under Lowest latency the slot kept one picture, and a newer one replaced it. A picture that
+landed just after the take was then replaced by the next, which landed before the following
+take: one refresh showed the old picture again and one picture was never shown. In the three
+rounds' twelve Lowest latency sessions that was 8% of all pictures, 2 to 8 in 600 while the
+arrivals' band sat clear of the take and up to 190 in 600 while it crossed it (NOTES,
+2026-12-09). The band walks through the refresh as the host's frame clock and the panel's
+drift, so the stutter comes and goes with a period the two clocks set: about nine minutes on
+the tester's host.
+
+- **The slot shows pictures in order and lets one wait.** Two that land in one refresh are
+  shown on two. A third replaces the oldest. A second picture left waiting 30 takes running is
+  skipped, as under Smoothness, so a late picture costs a refresh of latency for half a second
+  at most. No due time is read. **What it costs:** while the band crosses the take a picture
+  that would have made its own vblank is shown a refresh later, about 4 ms more to the glass in
+  the mean over such a session by a model of the logged arrivals. With the band clear nothing
+  changes.
+- **`slot[10s]` is logged under both intents**: `left behind 0:… 1:… 2+:…` counts the takes
+  that left a picture waiting, and `caught up` the skips.
+
+**The test.** Handheld, Lowest latency, no marker, stock clocks, fifteen minutes of one game.
+
+| Read | Pass |
+| --- | --- |
+| `stats:` `N unseen (N replaced, …)` per window, beside `arrivals at … ms` and `picture taken` in `present[10s]` | a few unseen a window at most while the arrivals cross the take, where the earlier logs have 50 to 190 |
+| `slot[10s]`: `caught up`, `left behind` | `caught up` 0 or 1 in most windows; `left behind 2+` 0 outside a stall |
+| end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
+| the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
 
 ### What a datagram costs: the instruments
 

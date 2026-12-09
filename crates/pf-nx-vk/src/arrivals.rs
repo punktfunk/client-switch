@@ -1,12 +1,12 @@
 //! Where in the refresh the latency intent's pictures arrive, for `present[10s]`.
 //!
-//! Newest wins: a picture that lands just after the take waits a whole refresh, and the one after
-//! it lands before the next take and replaces it unseen. The host's frame clock and the panel's
-//! drift apart, so the arrivals walk through the refresh. While their band straddles the take,
-//! pictures alternate between two vblanks and some are never shown.
+//! A picture that lands just after the take waits a whole refresh, and the one after it lands
+//! before the next take: the slot then holds two and shows them a refresh apart. The host's frame
+//! clock and the panel's drift apart, so the arrivals walk through the refresh. While their band
+//! straddles the take, a second picture often waits and each is shown a refresh late.
 //!
-//! The band is reported and nothing steers by it: the log shows a crossing beside the pictures
-//! it costs.
+//! The band is reported and nothing steers by it: the log shows a crossing beside what the slot
+//! made of it.
 
 use std::time::{Duration, Instant};
 
