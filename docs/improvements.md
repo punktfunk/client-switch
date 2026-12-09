@@ -275,7 +275,9 @@ microseconds a datagram, so what counts is how many datagrams cross it.
   the margin is charged for: set the clocks before the launch.
 - **The take does not move for the arrivals.** The host's frame clock and the panel's drift
   apart, so the arrivals walk through the refresh. While their band sits on the take, some
-  pictures show a refresh late and others never. The round's build moved the take before the
+  pictures show a refresh late and, until the slot showed them in order
+  ([below](#pictures-in-order-what-changed-and-how-to-test)), others never. The round's build
+  moved the take before the
   band then. Every frame latches at the vblank after its take, so the move showed no picture
   sooner and sent each one the take would have caught a refresh later: at 1785 MHz, 16.7 ms
   more to the glass for 4 pictures in 600 no longer replaced (NOTES, 2026-11-29). The take
@@ -324,6 +326,83 @@ microseconds a datagram, so what counts is how many datagrams cross it.
 
 A round at stock clocks matters most: every number in issue 30 at 1785 MHz hides what fewer
 datagrams buy.
+
+### Pictures in order: what changed and how to test
+
+Under Lowest latency the slot kept one picture, and a newer one replaced it. A picture that
+landed just after the take was then replaced by the next, which landed before the following
+take: one refresh showed the old picture again and one picture was never shown. In the three
+rounds' twelve Lowest latency sessions that was 8% of all pictures, 2 to 8 in 600 while the
+arrivals' band sat clear of the take and up to 190 in 600 while it crossed it (NOTES,
+2026-12-09). The band walks through the refresh as the host's frame clock and the panel's
+drift, so the stutter comes and goes with a period the two clocks set: about nine minutes on
+the tester's host.
+
+- **The slot shows pictures in order and lets one wait.** Two that land in one refresh are
+  shown on two. A third replaces the oldest. A second picture left waiting 30 takes running is
+  skipped, as under Smoothness, so a late picture costs a refresh of latency for half a second
+  at most. No due time is read. **What it costs:** while the band crosses the take a picture
+  that would have made its own vblank is shown a refresh later, about 4 ms more to the glass in
+  the mean over such a session by a model of the logged arrivals. With the band clear nothing
+  changes.
+- **`slot[10s]` is logged under both intents**: `left behind 0:… 1:… 2+:…` counts the takes
+  that left a picture waiting, and `caught up` the skips.
+- **NVDEC's top clock is asked again after the picture is out.** nvtegra rescales NVDEC every
+  20 pictures with a request that blocks until the clock is set. Docked, the title asks the top
+  clock back with the same request, and did so before it handed the picture on. Docked decode
+  ran 1.9 ms in the mean with 3.6 to 7 ms the longest of a window (round 3's log on PR 38), which
+  bounds a request at a few ms. `nvdec[10s]` adds `the top clock asked again N times max … ms`.
+- **A picture that fills the output is drawn without a clear before it** (`pass_cover`). A
+  letterboxed picture and the menu keep the clear.
+- **At one to one the chroma is read by the pixel's parity.** An even column sits on a chroma
+  column, whose neighbour had weight zero and was fetched all the same: four fetches a pixel in
+  the mean where there were five. The scaled path is unchanged.
+- **The stream's 10 s summary reads the clocks once**, not twice.
+- **A waiting picture is skipped only once no late arrival has needed it for a while.** The
+  first run on an OLED console (NOTES, 2026-12-09) had the picture skipped every half second
+  while most arrivals beat the take: each skip took away what the next late arrival would have
+  been shown, so a refresh repeated, and half a second later the slot skipped again.
+  - Smoothness lets it stand a minute (`STANDING_MAX`).
+  - Lowest latency starts at half a second. A backlog back within half a second of a skip
+    doubles the wait, up to that minute; one back later puts it at half a second again.
+  - `slot[10s]` ends with `a waiting picture skipped after N takes`.
+- **A picture of a stream slower than the panel waits a refresh for its place.** A 30 fps game
+  leaves no picture waiting behind another, so a late one had nothing to fall back on and the
+  next was shown a refresh after it (NOTES, 2026-12-09, the second OLED run). A lone picture
+  that would go on glass a refresh sooner than its capture stamp has it now waits one take, and
+  that wait ends by the same count as a waiting picture's: under Lowest latency one goes out a
+  refresh early, nothing is skipped. A 60 fps stream never meets the rule. `slot[10s]` counts
+  the waits as `N for a place`.
+- **A vblank wait under a millisecond still meets its vblank.** With composition near 1 ms the
+  margin shrinks until the loop is back about a millisecond before the vblank, and a wait that
+  short read as a vblank already past: every second frame took its picture at the vblank
+  (NOTES, 2026-12-09, PR 52's build). The wait counts from 0.2 ms.
+- **A wait that begins just past its vblank is a miss of the margin.** The margin's judge read
+  only the queue and the present, so a loop that came back late never widened it.
+  `present[10s]` reads `N missed (N past the vblank, N past the wait)`.
+- **`present[10s]` gives `arrivals at … ms in a … ms band` under both intents.** The OLED run
+  was under Smoothness and had none.
+- **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
+  so far is from one Erista. A panel further off the host's frame clock crosses the take more
+  often. The model loses the same share of pictures there, in bursts seconds apart where the
+  Erista had minutes.
+
+**The test.** Handheld, Lowest latency, no marker, stock clocks, fifteen minutes of one game.
+
+| Read | Pass |
+| --- | --- |
+| `stats:` `N unseen (N replaced, …)` per window, beside `arrivals at … ms` and `picture taken` in `present[10s]` | a few unseen a window at most while the arrivals cross the take, where the earlier logs have 50 to 190 |
+| `slot[10s]`: `caught up`, `left behind` | `caught up` 0 or 1 in most windows; `left behind 2+` 0 outside a stall |
+| Smoothness, `slot[10s]`: `taken`, `caught up` | `taken` as many as the frames of `present[10s]` and `caught up` 0, whatever `left behind 1` reads |
+| Lowest latency, `slot[10s]`: `skipped after N takes` | 30 while `caught up` stays low; a larger N where `left behind 1` is most of the window |
+| A 30 fps game, `slot[10s]`: `for a place`; `stats:` end to end | `for a place` above 0 after a late picture, and p95 within a few ms of p50 in most windows, where the second OLED run had it a refresh or two above |
+| `stats:` `missed vblanks`, beside `margin` and `vblank wait` in `present[10s]` | 0 or 1 a window at any margin, with the wait's p95 within a millisecond of its p50; PR 52's first run had 145 to 288 at 1.25 ms |
+| end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
+| the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
+| `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
+| Docked: `nvdec[10s]` `the top clock asked again N times max … ms` | about 30 asks a window; the longest says what each 20th picture waited before |
+| The eye, handheld and docked with black bars (a 4:3 game) | the picture's colours as before; the bars black |
+| `present[10s]` `refresh measured … Hz`, handheld and docked | the panel's own rate. Beside `arrivals at … ms` it says how fast the arrivals walk through the refresh: 0.06 Hz off the stream's 60 is one cycle every 17 s |
 
 ### What a datagram costs: the instruments
 

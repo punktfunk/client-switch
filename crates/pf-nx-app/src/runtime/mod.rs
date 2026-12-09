@@ -53,16 +53,17 @@ impl App {
 
     /// `" | clocks gpu … MHz"` for a 10 s summary line, empty where the clocks cannot be read.
     fn clocks_suffix(&self) -> String {
-        self.lifecycle
-            .clocks()
-            .map_or_else(String::new, |c| format!(" | clocks {c}"))
+        clocks_suffix(self.lifecycle.clocks())
     }
 
-    /// One warning each time the CPU drops below stock. The clock is only read.
-    fn warn_slow_cpu(&self, slow: &mut SlowCpu) {
-        if let Some(cpu_mhz) = slow.drop_mhz(self.lifecycle.clocks()) {
+    /// The clocks read once for a stream's 10 s summary: the line's suffix, and one warning each
+    /// time the CPU drops below stock. A read is several calls to a system service.
+    fn clocks_window(&self, slow: &mut SlowCpu) -> String {
+        let clocks = self.lifecycle.clocks();
+        if let Some(cpu_mhz) = slow.drop_mhz(clocks) {
             tracing::warn!(cpu_mhz, stock_mhz = STOCK_CPU_MHZ, "cpu clock below stock");
         }
+        clocks_suffix(clocks)
     }
 
     /// The socket calls since the last call, one summary; the first call only starts the count.
@@ -116,6 +117,10 @@ const STOCK_CPU_MHZ: u32 = 1020;
 fn cpu_below_stock(clocks: Clocks) -> Option<u32> {
     let mhz = clocks.cpu_hz.saturating_add(500_000) / 1_000_000;
     (mhz < STOCK_CPU_MHZ).then_some(mhz)
+}
+
+fn clocks_suffix(clocks: Option<Clocks>) -> String {
+    clocks.map_or_else(String::new, |c| format!(" | clocks {c}"))
 }
 
 /// Whether the last CPU reading was below stock, so each drop warns once.

@@ -4,7 +4,8 @@
 // plus a column part, so a 2x2 footprint works out two of each instead of four sums. The colour
 // rows and the chroma siting are nv12_csc.frag's; the lane sends only SDR here. A texel buffer
 // has no sampler, so the bilinear filter is done by hand. A picture the size of the output
-// (`surface.w` set) has a luma texel centred on each pixel: luma is read once, unfiltered.
+// (`surface.w` set) has a luma texel centred on each pixel: luma is read once, unfiltered, and
+// the chroma weights follow from the pixel's parity, with one column's weight zero on even x.
 //
 // Regenerate: glslc -O nv12_tiled.frag -o nv12_tiled.frag.spv (the .spv is committed).
 #version 450
@@ -62,20 +63,38 @@ vec2 bilinear_c(vec2 pos, ivec2 size) {
     return mix(mix(aa, ba, f.x), mix(ab, bb, f.x), f.y);
 }
 
+// `bilinear_c` for luma texel `t` of a picture at one to one. Even x sits on a chroma column
+// and reads it alone; odd x sits halfway to the next. Even y weighs the row below by 0.75, odd
+// y by 0.25.
+vec2 exact_c(uvec2 t, ivec2 size) {
+    ivec2 c = ivec2(t >> 1u);
+    bool odd_y = (t.y & 1u) != 0u;
+    uint ra = row_part(uint(clamp(odd_y ? c.y : c.y - 1, 0, size.y - 1)));
+    uint rb = row_part(uint(clamp(odd_y ? c.y + 1 : c.y, 0, size.y - 1)));
+    float fy = odd_y ? 0.25 : 0.75;
+    uint ca = col_part(uint(c.x) * 2u);
+    vec2 v = mix(texelFetch(u_c, int((ra + ca) >> 1)).rg, texelFetch(u_c, int((rb + ca) >> 1)).rg, fy);
+    if ((t.x & 1u) != 0u) {
+        uint cb = col_part(uint(min(c.x + 1, size.x - 1)) * 2u);
+        vec2 w = mix(texelFetch(u_c, int((ra + cb) >> 1)).rg, texelFetch(u_c, int((rb + cb) >> 1)).rg, fy);
+        v = mix(v, w, 0.5);
+    }
+    return v;
+}
+
 void main() {
     ivec2 size = ivec2(pc.surface.yz);
     ivec2 csize = (size + 1) / 2;
     vec2 pos = v_uv * vec2(size);
-    float y;
+    vec3 yuv;
     if (pc.surface.w != 0u) {
         uvec2 t = uvec2(clamp(ivec2(pos), ivec2(0), size - 1));
-        y = texelFetch(u_y, int(row_part(t.y) + col_part(t.x))).r;
+        yuv = vec3(texelFetch(u_y, int(row_part(t.y) + col_part(t.x))).r, exact_c(t, csize));
     } else {
-        y = bilinear_y(pos, size);
+        // Left-cosited 4:2:0 chroma: a quarter chroma texel right of the luma position.
+        vec2 cpos = v_uv * vec2(csize) + vec2(0.25, 0.0);
+        yuv = vec3(bilinear_y(pos, size), bilinear_c(cpos, csize));
     }
-    // Left-cosited 4:2:0 chroma: a quarter chroma texel right of the luma position.
-    vec2 cpos = v_uv * vec2(csize) + vec2(0.25, 0.0);
-    vec3 yuv = vec3(y, bilinear_c(cpos, csize));
     vec3 rgb = vec3(
         dot(pc.r0.xyz, yuv) + pc.r0.w,
         dot(pc.r1.xyz, yuv) + pc.r1.w,

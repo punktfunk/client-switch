@@ -44,7 +44,7 @@ typedef struct PfAvStats {
     uint32_t route;
     // Why transfers stopped going straight into the caller's planes; 0 while they do.
     int32_t direct_err;
-    // NVDEC's clock after the last picture, kHz; 0 off the console.
+    // NVDEC's clock at the last pf_av_hold_clock, kHz; 0 off the console.
     uint32_t nvdec_khz;
 } PfAvStats;
 
@@ -157,8 +157,8 @@ int pf_av_send(PfAvDecoder *d, const uint8_t *data, int len, uint64_t pts) {
     return 0;
 }
 
-// Non-zero holds NVDEC at its top clock from the next picture; zero hands it back to nvtegra's
-// scaling, which takes over at its next rescale.
+// Non-zero holds NVDEC at its top clock from the next pf_av_hold_clock; zero hands it back to
+// nvtegra's scaling, which takes over at its next rescale.
 void pf_av_set_top_clock(PfAvDecoder *d, int on) {
     on = on != 0;
     if (d->pin_clock != on) {
@@ -169,21 +169,27 @@ void pf_av_set_top_clock(PfAvDecoder *d, int on) {
 
 // nvtegra rescales NVDEC every 20 pictures so one takes about a frame interval: playback's
 // rule, which puts a 1080p picture at about 8 ms. Asking the top clock again after each
-// rescale holds it there; closing the decoder releases the request.
-static void hold_clock(PfAvDecoder *d) {
+// rescale holds it there; closing the decoder releases the request. The request blocks until
+// the clock is set, so call this once the picture is handed on. Returns the microseconds a
+// request took, 0 when none was made.
+uint32_t pf_av_hold_clock(PfAvDecoder *d) {
+    uint32_t took = 0;
 #ifdef __SWITCH__
     AVHWDeviceContext *dev = (AVHWDeviceContext *)d->device->data;
     AVNVTegraChannel *ch = &((AVNVTegraDeviceContext *)dev->hwctx)->nvdec_channel;
     if (d->pin_clock && ch->clock != d->pinned_hz) {
+        int64_t asked = av_gettime_relative();
         // nvtegra's own top request; mm rounds it down to the fastest step.
         if (R_SUCCEEDED(mmuRequestSetAndWait(&ch->mmu_request, UINT32_MAX - 999, -1)))
             mmuRequestGet(&ch->mmu_request, &ch->clock);
         d->pinned_hz = ch->clock;
+        took = (uint32_t)(av_gettime_relative() - asked);
     }
     d->stats.nvdec_khz = ch->clock / 1000;
 #else
     (void)d;
 #endif
+    return took;
 }
 
 // The caller's memory as a buffer the frame refers to; the caller owns it.
@@ -303,7 +309,6 @@ int pf_av_receive(PfAvDecoder *d, uint8_t *y, size_t y_stride, size_t y_len, uin
     if (err < 0) return err;
     d->stats.decoded++;
     d->stats.last_decode_us = (uint32_t)(av_gettime_relative() - d->sent_at);
-    hold_clock(d);
     meta->width = (uint32_t)d->hw->width;
     meta->height = (uint32_t)d->hw->height;
     meta->pts = (uint64_t)d->hw->pts;
@@ -379,7 +384,6 @@ int pf_av_receive_surface(PfAvDecoder *d, PfAvSurface *out) {
     if (err < 0) return err;
     d->stats.decoded++;
     d->stats.last_decode_us = (uint32_t)(av_gettime_relative() - d->sent_at);
-    hold_clock(d);
     d->stats.last_transfer_us = 0;
     d->stats.last_copy_us = 0;
     d->stats.route = PF_AV_ROUTE_IN_PLACE;

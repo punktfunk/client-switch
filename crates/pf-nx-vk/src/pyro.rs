@@ -70,8 +70,9 @@ impl PyroLane {
             if spec.chroma444 { "4:4:4" } else { "4:2:0" },
             spec.shard_payload
         );
-        // The decoder's plane ring retires on a newest-wins hand-off, and all-intra frames leave
-        // nothing for a queue to smooth: the desktop presenter makes the same call.
+        // The decoder's ring of four plane sets holds the one it writes, the latency intent's two
+        // waiting and the one on screen. All-intra frames leave nothing for a deeper queue to
+        // smooth: the desktop presenter makes the same call.
         self.slot.set_smoothing(0);
         Ok(Box::new(PyroSink {
             decoder: Mutex::new((decoder, Timing::new())),

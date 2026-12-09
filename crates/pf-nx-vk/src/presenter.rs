@@ -3,8 +3,8 @@
 //! layer over it (unless a stream switched that layer off), and presents at the next vblank, one
 //! frame queued at most where the display has a vsync event ([`crate::pacing`]).
 //!
-//! Pictures arrive from the decode lanes through a [`VideoSlot`]: newest wins, and the last one
-//! shown is drawn again until a newer one arrives. A picture stays alive until the frame that
+//! Pictures arrive from the decode lanes through a [`VideoSlot`], in order, and the last one
+//! shown is drawn again until the next arrives. A picture stays alive until the frame that
 //! sampled it has finished on the GPU. A swapchain the window outgrew (a dock change, or the
 //! driver's out-of-date) is rebuilt before the next frame, UI layer included.
 
@@ -333,6 +333,20 @@ impl Presenter {
         }
     }
 
+    /// Whether the stream's picture fills the output, to within a quarter pixel: every pixel
+    /// centre is drawn, so a clear before it would show nowhere.
+    fn covered(&self) -> bool {
+        let e = self.output.extent;
+        self.stream.zip(self.current.as_deref()).is_some_and(|(fit, p)| {
+            let v = Self::fitted(fit, p.width, p.height, e);
+            let edge = 0.25;
+            v.x <= edge
+                && v.y <= edge
+                && v.x + v.width >= e.width as f32 - edge
+                && v.y + v.height >= e.height as f32 - edge
+        })
+    }
+
     /// Records the composition into `fb`: clear, picture, and the UI layer while it is on. A
     /// picture in place is preceded by a barrier: NVDEC wrote it outside Vulkan, and one the size
     /// of the output has its luma read unfiltered, one texel a pixel.
@@ -615,15 +629,15 @@ impl Display for Presenter {
             // acquire that blocked, at the vblank a refresh from here.
             let latch = match vblank.filter(|_| quick) {
                 Some(at) => {
-                    let latency = self.slot.drain_arrivals(&mut self.arrivals);
-                    self.pace.arrived(at, period, &self.arrivals, latency);
+                    self.slot.drain_arrivals(&mut self.arrivals);
+                    self.pace.arrived(at, period, &self.arrivals);
                     self.pace.take(at, period);
                     at + period
                 }
                 None => Instant::now() + period,
             };
             latches = Some(latch);
-            if let Some(picture) = self.slot.take(latch) {
+            if let Some(picture) = self.slot.take(latch, period) {
                 if let Some(turn) = picture.turn {
                     self.dev.vkd.queue_lock.begin_present_turn(turn);
                 }
@@ -663,7 +677,13 @@ impl Display for Presenter {
             if self.ui_on {
                 self.ui.finish(&self.dev, cmd, f);
             }
-            self.compose(cmd, self.pipes.pass_out, self.framebuffers[index as usize], sets);
+            // A picture that fills the output is drawn over every pixel: the clear is skipped.
+            let pass = if self.covered() {
+                self.pipes.pass_cover
+            } else {
+                self.pipes.pass_out
+            };
+            self.compose(cmd, pass, self.framebuffers[index as usize], sets);
             if let Some(t) = &self.timer {
                 t.end(&self.dev, cmd, f);
             }

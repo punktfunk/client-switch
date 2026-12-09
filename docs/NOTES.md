@@ -299,3 +299,56 @@ record their clocks; the numbers below are under that profile unless an item say
     climbed; the ramps proved 52 to 77 Mb/s.
   - The graphics driver service took 120 GPU requests a second, 59 to NVDEC and 419 event
     waits, 0.5%, 3.0% and 1.7% of the window.
+- The three rounds' logs read for pictures never shown (2026-12-09; the logs are on PR 38).
+  Under Lowest latency 20,625 of 257,785 decoded pictures were replaced unseen, 8.0%: 1.9% to
+  13.9% by session. A window lost 2 to 8 of 600 while the arrivals' band centre sat 5 ms or
+  more from the take, and up to 190 while it sat within 1 ms, a quarter of them, with as many
+  refreshes showing the old picture again. No take missed its vblank in any session. The
+  Smoothness session lost 1.1%. A due time held 35 of its 17,291 takes: a picture left the
+  decoder 0.6 ms before its due time in the median window, so its slot did little but show
+  pictures in order with one waiting.
+- The first run on an OLED console (2026-12-09; Mariko OLED, firmware 23.0.1, handheld at stock
+  clocks, a Windows host, Smoothness at one frame; a reporter's two logs of PR 51's build at
+  `e099010`).
+  - The panel ran at 60.000 Hz, 59.999 in one window. NVDEC decoded 720p in 2.4 ms and 1080p in
+    4.6 ms at 460.8 MHz. Composition took 4.7 to 5.1 ms at 720p and 6.3 ms for 1080p scaled to the
+    panel, at GPU 307.2 MHz.
+  - No due time held a picture in any window: a 720p picture left the decoder within 0.5 ms of
+    its due time in the mean. Smoothness ran as pictures in order with one waiting.
+  - At 720p three windows had no skip and no repeat while 44% to 70% of the takes left
+    a picture waiting. The next 110 seconds had 66 skips and 63 repeats, 3 to 9 skips a
+    window, with up to 85% of the takes leaving one: a picture stood 30 takes, was skipped,
+    and the next late arrival repeated a refresh.
+  - A model of those arrivals gives 30 skips and repeats a minute with a skip after 30 takes
+    and 0.1 with one after 3,600, both about 25 ms from arrival to the glass.
+- The same console on a 30 fps game over a VPN path (2026-12-09; two more logs of `e099010`,
+  720p at 60, Smoothness at one frame, round trip 32 to 41 ms where the first run had 7).
+  - About 300 pictures to 600 refreshes. No due time held one, and no picture stood behind
+    another for longer than the next take: at half the panel's rate nothing arrives in that
+    refresh, so the slot kept no cushion under either intent.
+  - End to end at p95 sat a refresh or two above p50 in 11 of one session's 14 windows and 2 of
+    the other's 10: one picture in twenty or more was shown that much later than its neighbours.
+    Audio packets came up to 40 to 61 ms apart in every window, 17 to 26 on the first run.
+  - A window with the pictures' wait in the slot at 3 ms p50 and 17 ms p95 has the arrivals on
+    both sides of the take: each one after it is shown three refreshes after the last, and the
+    next one before it after one.
+  - A model of a 30 fps stream with arrivals in an 8 ms band, drifting 30 ppm against the
+    panel, has 330 such steps a minute. With a lone picture waiting a take for its place in
+    the stream's cadence it has 3 under Lowest latency and 0.2 under Smoothness, about 4 ms
+    later to the glass. With a picture 10 to 40 ms late every 2 s: 375 before, 58 and 42 after,
+    7 and 13 ms later. Streams at 60, 59.94, 57 and 40 fps come out the same refresh for
+    refresh, and one at 31 fps keeps its one short step in fifteen with no picture dropped.
+- The same console on PR 52's build at `204b2c1`, the planes read as textures (2026-12-09;
+  three logs, one with no stream; 720p at 60, a 60 fps game, Smoothness at one frame).
+  - The surface's images read back as the VIC wrote them in every stream, 0 of 512 atoms off.
+    Composition took 1.10 ms, 1.11 the longest of a window, where the texel buffers took 4.73.
+    The take moved to 12.6 ms after the vblank at the starting margin.
+  - On the LAN the arrivals sat on the take, centred 12.7 ms after the vblank in an 11 to
+    13 ms band. Past the first two windows each showed 597 to 601 pictures in 600 refreshes
+    with 0 or 1 unseen.
+  - Two streams shrank the margin from 3.00 to 1.25 ms in 70 seconds. From there 145 to 288 of
+    a window's 600 frames came over a period and a half after the last, with `0 missed` in
+    `present[10s]`: the vblank wait read 1.0 ms p50 and 15.5 ms p95. A wait under a
+    millisecond counted as a vblank that fell before it, so that frame took its picture at
+    once and the next waited a whole refresh. End to end ran 6 to 11 ms longer. The waiting
+    picture kept the pictures shown at 593 to 600. The wait now counts from 0.2 ms.

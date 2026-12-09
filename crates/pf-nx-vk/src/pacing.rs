@@ -19,7 +19,8 @@
 //! with one queued each repeat a refresh.
 //!
 //! `present[10s]` logs the waits, acquires and presents, the frames found queued, where the
-//! picture was taken, the margin, the arrivals, and the quick acquires after a stall.
+//! picture was taken, the margin, the arrivals, the quick acquires after a stall, and the
+//! refresh rate the vblanks met came at.
 
 use std::time::{Duration, Instant};
 
@@ -58,8 +59,12 @@ const STEP: Duration = Duration::from_micros(250);
 const RUN: u32 = 600;
 /// GPU readings the budget looks back over, about half a second; it sleeps only once it has all.
 const GPU_FRAMES: usize = 32;
-/// A wait or an acquire shorter than this did not block.
+/// An acquire shorter than this did not block.
 const QUICK: Duration = Duration::from_millis(1);
+/// A vsync wait shorter than this found the event set: the vblank fell before the wait. One that
+/// blocks runs the margin less about 0.3 ms, 0.7 ms at [`FLOOR`]. Read at a millisecond, a wait
+/// that short skips the late take, and every second frame is then taken at its vblank.
+const MET: Duration = Duration::from_micros(200);
 /// A vsync wait gives up after this many refreshes, so sleep or a dead event never hangs a frame.
 const WAIT_PERIODS: u32 = 3;
 /// Timed-out waits in a row after which every frame paces on the acquire.
@@ -99,7 +104,7 @@ pub(crate) struct Pace {
     this: Option<Taken>,
     /// The last frame's, judged at this frame's present.
     prev: Option<Taken>,
-    /// Where in the refresh the latency intent's pictures arrive, for the report.
+    /// Where in the refresh the pictures arrive, for the report.
     arrivals: Arrivals,
     window: Window,
 }
@@ -109,7 +114,8 @@ pub(crate) struct Pace {
 /// [`STEP`], never under [`FLOOR`]. A miss widens it past the margin that missed, never over
 /// [`MARGIN`], and it does not shrink to that margin again. A miss is a frame found queued at the
 /// next present, or a present that returned past the vblank it was taken for: that one leaves no
-/// frame queued, and the next wait loses a vblank.
+/// frame queued, and the next wait loses a vblank. So is a wait that finds that vblank already
+/// past: the frame after it has no vblank to take late from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Margin {
     at: Duration,
@@ -183,9 +189,35 @@ struct Window {
     /// The margin's steps shorter, its misses, and the frames queued after a stall.
     shorter: u32,
     missed: u32,
-    /// Of `missed`, the presents that returned past their vblank.
+    /// Of `missed`, the presents that returned past their vblank, and the waits that began past
+    /// it.
     past: u32,
+    overran: u32,
     stalled: u32,
+    /// The first and the last vblank met, and the refreshes between them.
+    vblanks: Option<(Instant, Instant, u32)>,
+}
+
+impl Window {
+    /// Notes a vblank met at `at`. The nominal `period` only counts the refreshes since the
+    /// last one met, so a panel off its nominal rate still counts right.
+    fn note_vblank(&mut self, at: Instant, period: Duration) {
+        self.vblanks = Some(match self.vblanks {
+            Some((first, last, n)) => {
+                let p = period.as_nanos().max(1);
+                let steps = ((at - last).as_nanos() + p / 2) / p;
+                (first, at, n + u32::try_from(steps).unwrap_or(0))
+            }
+            None => (at, at, 0),
+        });
+    }
+
+    /// The refresh rate the vblanks met came at, in Hz. Only the two end wakes add error:
+    /// 0.5 ms between them over a 10 s window is 0.003 Hz.
+    fn measured_hz(&self) -> Option<f64> {
+        let (first, last, n) = self.vblanks.filter(|v| v.2 > 0)?;
+        Some(f64::from(n) / (last - first).as_secs_f64())
+    }
 }
 
 impl Pace {
@@ -318,7 +350,29 @@ impl Pace {
             return None;
         }
         self.quiet = 0;
-        (woke - start >= QUICK).then_some(woke)
+        let met = (woke - start >= MET).then_some(woke);
+        match met {
+            Some(at) => self.window.note_vblank(at, period),
+            None => self.overran(start),
+        }
+        met
+    }
+
+    /// A wait that began at `start` found its vblank past: the loop came back from a late take
+    /// after the vblank that take was for. It is a miss of the take's margin where the starting
+    /// margin would have made the wait. Further past the vblank the loop stalled, which no margin
+    /// answers.
+    fn overran(&mut self, start: Instant) {
+        let Some(prev) = self.prev.filter(|p| !p.stalled) else {
+            return;
+        };
+        if (prev.latch..prev.latch + MARGIN.saturating_sub(prev.margin)).contains(&start) {
+            self.window.missed += 1;
+            self.window.overran += 1;
+            if self.pacing == Pacing::Late {
+                self.margin.miss(prev.margin);
+            }
+        }
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -348,11 +402,8 @@ impl Pace {
     }
 
     /// The pictures that reached the slot since the last take, against the vblank at `vblank`.
-    /// `latency`: the slot runs newest wins, the intent whose arrivals the report reads.
-    pub fn arrived(&mut self, vblank: Instant, period: Duration, arrivals: &[Instant], latency: bool) {
-        if latency {
-            self.arrivals.note(vblank, period, arrivals);
-        }
+    pub fn arrived(&mut self, vblank: Instant, period: Duration, arrivals: &[Instant]) {
+        self.arrivals.note(vblank, period, arrivals);
     }
 
     /// Late pacing: sleeps after `vblank` until the GPU's room ends. Notes where in the refresh
@@ -478,8 +529,8 @@ impl Pace {
             .last_room
             .map_or_else(|| "-".into(), |r| format!("{:.2} ms", ms(r)));
         let judged = format!(
-            "{} missed ({} past the vblank), {} queued after a stall, GPU room {room}",
-            w.missed, w.past, w.stalled
+            "{} missed ({} past the vblank, {} past the wait), {} queued after a stall, GPU room {room}",
+            w.missed, w.past, w.overran, w.stalled
         );
         let margin = match (vblank, self.pacing) {
             (true, Pacing::Late) => format!("; margin {:.2} ms, {} shorter, {judged}", ms(self.margin.at), w.shorter),
@@ -495,12 +546,16 @@ impl Pace {
             .summary()
             .filter(|_| vblank)
             .map_or_else(String::new, |s| format!("; {s}"));
+        let measured = self
+            .window
+            .measured_hz()
+            .map_or_else(String::new, |hz| format!("; refresh measured {hz:.3} Hz"));
         let w = &mut self.window;
         let b = w.bursts;
         let line = format!(
             "present[{}s]: {} frames {mode}; vblank wait {}, {} timed out; acquire {}, {} under 1 ms; present {}; \
              {} found a frame queued, {} drained; picture taken {} after the vblank; quick acquires after a stall \
-             0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}",
+             0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}{measured}",
             WINDOW.as_secs(),
             w.frames,
             spread(&mut w.wait),
@@ -577,6 +632,28 @@ mod tests {
     }
 
     static MENU_WAITS: AtomicU32 = AtomicU32::new(0);
+    fn short_wait(_: u64) -> bool {
+        std::thread::sleep(Duration::from_micros(700));
+        true
+    }
+
+    /// The wait the shortest margin leaves still met its vblank; one that returns at once did not.
+    #[test]
+    fn a_short_wait_still_meets_its_vblank() {
+        let mut pace = Pace::new(
+            Some(Vsync {
+                clear,
+                wait: short_wait,
+            }),
+            None,
+        );
+        pace.set_streaming(true);
+        assert!(pace.wait(PERIOD).is_some());
+        let mut pace = Pace::new(Some(Vsync { clear, wait: at_once }), None);
+        pace.set_streaming(true);
+        assert_eq!(pace.wait(PERIOD), None);
+    }
+
     fn menu_wait(_: u64) -> bool {
         MENU_WAITS.fetch_add(1, Ordering::Relaxed);
         true
@@ -587,6 +664,18 @@ mod tests {
 
     /// The GPU's room leaves the slowest of the last readings plus the margin, and is none until
     /// the readings fill or with no room left. Forgetting the readings keeps the margin.
+    #[test]
+    fn the_measured_refresh_is_the_panels_not_the_nominal() {
+        let (nominal, real) = (Duration::from_nanos(16_666_667), Duration::from_nanos(16_683_350));
+        let (start, mut w) = (Instant::now(), Window::default());
+        // 600 refreshes at 59.94 Hz, every seventh vblank not met.
+        for i in (0..=600).filter(|i| i % 7 != 3) {
+            w.note_vblank(start + real * i, nominal);
+        }
+        let hz = w.measured_hz().expect("vblanks met");
+        assert!((hz - 59.94).abs() < 0.001, "{hz}");
+    }
+
     #[test]
     fn room_leaves_the_slowest_frame_and_the_margin() {
         let mut pace = Pace::new(None, None);
@@ -706,6 +795,28 @@ mod tests {
         assert_eq!(pace.margin.missed, Some(MARGIN - STEP));
         pace.reset_take();
         assert_eq!(pace.margin, Margin::new());
+    }
+
+    /// A wait that begins just past the vblank of a late take widens that take's margin. One
+    /// before the vblank, or further past it than the starting margin reaches, does not.
+    #[test]
+    fn a_wait_past_its_vblank_is_a_miss() {
+        let mut pace = streaming(Pacing::Late, None);
+        let taken = |margin| Taken {
+            margin,
+            target: Instant::now(),
+            latch: Instant::now(),
+            stalled: false,
+        };
+        let at = MARGIN - STEP * 4;
+        pace.margin.at = at;
+        pace.prev = Some(taken(at));
+        pace.overran(Instant::now() + STEP * 5);
+        pace.overran(Instant::now() - STEP);
+        assert_eq!((pace.margin.at, pace.window.missed), (at, 0));
+        pace.overran(Instant::now() + STEP);
+        assert_eq!((pace.margin.at, pace.margin.missed), (at + STEP, Some(at)));
+        assert_eq!((pace.window.missed, pace.window.overran), (1, 1));
     }
 
     /// Where no queue can be read a miss would go unseen, so the margin stays.
