@@ -114,7 +114,8 @@ pub(crate) struct Pace {
 /// [`STEP`], never under [`FLOOR`]. A miss widens it past the margin that missed, never over
 /// [`MARGIN`], and it does not shrink to that margin again. A miss is a frame found queued at the
 /// next present, or a present that returned past the vblank it was taken for: that one leaves no
-/// frame queued, and the next wait loses a vblank.
+/// frame queued, and the next wait loses a vblank. So is a wait that finds that vblank already
+/// past: the frame after it has no vblank to take late from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Margin {
     at: Duration,
@@ -188,8 +189,10 @@ struct Window {
     /// The margin's steps shorter, its misses, and the frames queued after a stall.
     shorter: u32,
     missed: u32,
-    /// Of `missed`, the presents that returned past their vblank.
+    /// Of `missed`, the presents that returned past their vblank, and the waits that began past
+    /// it.
     past: u32,
+    overran: u32,
     stalled: u32,
     /// The first and the last vblank met, and the refreshes between them.
     vblanks: Option<(Instant, Instant, u32)>,
@@ -348,10 +351,28 @@ impl Pace {
         }
         self.quiet = 0;
         let met = (woke - start >= MET).then_some(woke);
-        if let Some(at) = met {
-            self.window.note_vblank(at, period);
+        match met {
+            Some(at) => self.window.note_vblank(at, period),
+            None => self.overran(start),
         }
         met
+    }
+
+    /// A wait that began at `start` found its vblank past: the loop came back from a late take
+    /// after the vblank that take was for. It is a miss of the take's margin where the starting
+    /// margin would have made the wait. Further past the vblank the loop stalled, which no margin
+    /// answers.
+    fn overran(&mut self, start: Instant) {
+        let Some(prev) = self.prev.filter(|p| !p.stalled) else {
+            return;
+        };
+        if (prev.latch..prev.latch + MARGIN.saturating_sub(prev.margin)).contains(&start) {
+            self.window.missed += 1;
+            self.window.overran += 1;
+            if self.pacing == Pacing::Late {
+                self.margin.miss(prev.margin);
+            }
+        }
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -508,8 +529,8 @@ impl Pace {
             .last_room
             .map_or_else(|| "-".into(), |r| format!("{:.2} ms", ms(r)));
         let judged = format!(
-            "{} missed ({} past the vblank), {} queued after a stall, GPU room {room}",
-            w.missed, w.past, w.stalled
+            "{} missed ({} past the vblank, {} past the wait), {} queued after a stall, GPU room {room}",
+            w.missed, w.past, w.overran, w.stalled
         );
         let margin = match (vblank, self.pacing) {
             (true, Pacing::Late) => format!("; margin {:.2} ms, {} shorter, {judged}", ms(self.margin.at), w.shorter),
@@ -774,6 +795,28 @@ mod tests {
         assert_eq!(pace.margin.missed, Some(MARGIN - STEP));
         pace.reset_take();
         assert_eq!(pace.margin, Margin::new());
+    }
+
+    /// A wait that begins just past the vblank of a late take widens that take's margin. One
+    /// before the vblank, or further past it than the starting margin reaches, does not.
+    #[test]
+    fn a_wait_past_its_vblank_is_a_miss() {
+        let mut pace = streaming(Pacing::Late, None);
+        let taken = |margin| Taken {
+            margin,
+            target: Instant::now(),
+            latch: Instant::now(),
+            stalled: false,
+        };
+        let at = MARGIN - STEP * 4;
+        pace.margin.at = at;
+        pace.prev = Some(taken(at));
+        pace.overran(Instant::now() + STEP * 5);
+        pace.overran(Instant::now() - STEP);
+        assert_eq!((pace.margin.at, pace.window.missed), (at, 0));
+        pace.overran(Instant::now() + STEP);
+        assert_eq!((pace.margin.at, pace.margin.missed), (at + STEP, Some(at)));
+        assert_eq!((pace.window.missed, pace.window.overran), (1, 1));
     }
 
     /// Where no queue can be read a miss would go unseen, so the margin stays.

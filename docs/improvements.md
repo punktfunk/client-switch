@@ -373,6 +373,13 @@ the tester's host.
   that wait ends by the same count as a waiting picture's: under Lowest latency one goes out a
   refresh early, nothing is skipped. A 60 fps stream never meets the rule. `slot[10s]` counts
   the waits as `N for a place`.
+- **A vblank wait under a millisecond still meets its vblank.** With composition near 1 ms the
+  margin shrinks until the loop is back about a millisecond before the vblank, and a wait that
+  short read as a vblank already past: every second frame took its picture at the vblank
+  (NOTES, 2026-12-09, PR 52's build). The wait counts from 0.2 ms.
+- **A wait that begins just past its vblank is a miss of the margin.** The margin's judge read
+  only the queue and the present, so a loop that came back late never widened it.
+  `present[10s]` reads `N missed (N past the vblank, N past the wait)`.
 - **`present[10s]` gives `arrivals at … ms in a … ms band` under both intents.** The OLED run
   was under Smoothness and had none.
 - **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
@@ -389,6 +396,7 @@ the tester's host.
 | Smoothness, `slot[10s]`: `taken`, `caught up` | `taken` as many as the frames of `present[10s]` and `caught up` 0, whatever `left behind 1` reads |
 | Lowest latency, `slot[10s]`: `skipped after N takes` | 30 while `caught up` stays low; a larger N where `left behind 1` is most of the window |
 | A 30 fps game, `slot[10s]`: `for a place`; `stats:` end to end | `for a place` above 0 after a late picture, and p95 within a few ms of p50 in most windows, where the second OLED run had it a refresh or two above |
+| `stats:` `missed vblanks`, beside `margin` and `vblank wait` in `present[10s]` | 0 or 1 a window at any margin, with the wait's p95 within a millisecond of its p50; PR 52's first run had 145 to 288 at 1.25 ms |
 | end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
 | the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
 | `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
