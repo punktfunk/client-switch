@@ -1,14 +1,36 @@
 punktfunk for the Nintendo Switch: stream games from your PC to a Switch 1 running Atmosphère.
 
-## What's new in 1.3.1
+## What's new in 1.4.0
 
-- **Smooth again with the statistics open.** In 1.3.0 the stream could skip about 15 refreshes
-  every 10 seconds while the statistics or the dial stayed open, so motion looked less smooth
-  than in 1.2.0. The app now finishes drawing them before it takes the picture, and a frame
-  that reaches the screen late now counts against the timing. With the statistics open, a
-  session on the console skipped none. Opening or closing them can still skip a few.
+- **No more stutter that comes and goes.** A picture that arrived just after the app took one
+  was replaced by the next before it was shown, so one refresh repeated and one picture was
+  lost. For minutes at a time that was up to one picture in four. Pictures are now shown in
+  order, each on its own refresh. In a session on an OLED console at most 1 picture in 600 went
+  unshown.
+- **30 fps games keep an even pace.** A game running at 30 fps now shows each picture for two
+  refreshes. Before, a picture that arrived late stayed for three or four and the next for
+  only one.
+- **Smoothness keeps its spare picture.** Smoothness skipped a waiting picture every half
+  second, and the next late arrival then repeated a refresh. It now keeps that picture for a
+  minute. *Low latency* still skips after half a second, and waits twice as long each time
+  the picture is back at once.
+- **Frames taken closer to the screen.** The GPU now reads the decoder's picture directly.
+  Drawing a 720p frame handheld takes about 1 ms where it took 4.7 ms, so the app takes the
+  newest picture about 4 ms later, closer to the refresh that shows it.
+- **A game's own Switch rumble.** When the PC shows the controller as a Switch Pro, the
+  console's pads now play the rumble a game sends, at the game's own strength and pitch. This
+  needs Punktfunk 0.49.0 on the PC.
+- **One card per PC.** Pairing a PC at a second address, such as its Tailscale one, made a
+  second card that could not be selected, and Edit, Forget and Wake on it changed the first.
+  A PC now has one card, and the app finds it at whichever address answers. Cards an older
+  version saved merge into one.
+- **Ready for the PC's new pairing key.** Punktfunk 1.0.0 will stop accepting the key older
+  versions of this app pair with. This version moves the console to the new key on its own,
+  so your pairings carry over. A console still on an older version will have to pair again
+  then.
 
-Earlier versions: [1.3.0](https://github.com/punktfunk/client-switch/releases/tag/v1.3.0),
+Earlier versions: [1.3.1](https://github.com/punktfunk/client-switch/releases/tag/v1.3.1),
+[1.3.0](https://github.com/punktfunk/client-switch/releases/tag/v1.3.0),
 [1.2.0](https://github.com/punktfunk/client-switch/releases/tag/v1.2.0),
 [1.1.0](https://github.com/punktfunk/client-switch/releases/tag/v1.1.0),
 [1.0.0](https://github.com/punktfunk/client-switch/releases/tag/v1.0.0).
