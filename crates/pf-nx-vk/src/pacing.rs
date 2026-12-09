@@ -59,8 +59,12 @@ const STEP: Duration = Duration::from_micros(250);
 const RUN: u32 = 600;
 /// GPU readings the budget looks back over, about half a second; it sleeps only once it has all.
 const GPU_FRAMES: usize = 32;
-/// A wait or an acquire shorter than this did not block.
+/// An acquire shorter than this did not block.
 const QUICK: Duration = Duration::from_millis(1);
+/// A vsync wait shorter than this found the event set: the vblank fell before the wait. One that
+/// blocks runs the margin less about 0.3 ms, 0.7 ms at [`FLOOR`]. Read at a millisecond, a wait
+/// that short skips the late take, and every second frame is then taken at its vblank.
+const MET: Duration = Duration::from_micros(200);
 /// A vsync wait gives up after this many refreshes, so sleep or a dead event never hangs a frame.
 const WAIT_PERIODS: u32 = 3;
 /// Timed-out waits in a row after which every frame paces on the acquire.
@@ -343,7 +347,7 @@ impl Pace {
             return None;
         }
         self.quiet = 0;
-        let met = (woke - start >= QUICK).then_some(woke);
+        let met = (woke - start >= MET).then_some(woke);
         if let Some(at) = met {
             self.window.note_vblank(at, period);
         }
@@ -607,6 +611,28 @@ mod tests {
     }
 
     static MENU_WAITS: AtomicU32 = AtomicU32::new(0);
+    fn short_wait(_: u64) -> bool {
+        std::thread::sleep(Duration::from_micros(700));
+        true
+    }
+
+    /// The wait the shortest margin leaves still met its vblank; one that returns at once did not.
+    #[test]
+    fn a_short_wait_still_meets_its_vblank() {
+        let mut pace = Pace::new(
+            Some(Vsync {
+                clear,
+                wait: short_wait,
+            }),
+            None,
+        );
+        pace.set_streaming(true);
+        assert!(pace.wait(PERIOD).is_some());
+        let mut pace = Pace::new(Some(Vsync { clear, wait: at_once }), None);
+        pace.set_streaming(true);
+        assert_eq!(pace.wait(PERIOD), None);
+    }
+
     fn menu_wait(_: u64) -> bool {
         MENU_WAITS.fetch_add(1, Ordering::Relaxed);
         true
