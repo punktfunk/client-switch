@@ -3,12 +3,17 @@
 //! of its `CbCr` plane, and the tiled CSC pass detiles the 16Bx2 block-linear layout as it samples.
 //! No VIC transfer, no copy, no upload: a picture is published once NVDEC is done with it.
 //!
+//! Where the driver lays an image out in NVDEC's blocks, the planes are also two images over the
+//! same memory ([`Textures`]), and the sampler detiles and filters them: the sampled CSC pass.
+//!
 //! NVDEC cycles through a few surfaces, so imports are kept, by address, while the lane lives.
-//! [`InPlace::check`] reads one picture's surface back through the GPU at the addresses the shader
-//! samples and compares it with the VIC's copy of the same picture: a layout or an import the
-//! console does not honour shows there, before any picture goes out in place.
+//! [`InPlace::check`] reads one picture's surface back through the GPU, at the addresses the tiled
+//! pass samples and through the images, and compares each with the VIC's copy of the same
+//! picture: a layout or an import the console does not honour shows there, before any picture
+//! goes out that way.
 
 use std::any::Any;
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,6 +34,14 @@ const CHECK_GRID: u32 = 16;
 const CHECK_TOLERANCE: u8 = 2;
 /// Luma samples spread less than this cannot tell one layout from another.
 const CHECK_MIN_SPREAD: u8 = 32;
+/// A check's atoms, 16 bytes each, from both planes.
+const CHECK_BYTES: u64 = 2 * (CHECK_GRID * CHECK_GRID) as u64 * 16;
+/// A host import starts and ends on a 4 KiB page.
+const HOST_PAGE: u64 = 4096;
+/// A block of NVDEC's layout: 64 bytes by 16 rows. NVK caps an image's block at the alignment
+/// asked for and takes any power of two, this one below the 4 KiB it lists.
+const BLOCK_BYTES: u32 = 1024;
+const HOST_HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
 
 /// A decoder surface as the lane hands it over: NV12, both planes 16Bx2 block-linear.
 #[derive(Clone, Copy, Debug)]
@@ -79,10 +92,13 @@ struct Import {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     views: [vk::BufferView; 2],
+    textures: Option<Textures>,
 }
 
 impl Drop for Import {
     fn drop(&mut self) {
+        // The Y image goes before the memory under it.
+        self.textures = None;
         // SAFETY: pictures hold an import until the frame that sampled it has finished, and a
         // check waits its copy, so nothing in flight reads it; null handles are no-ops.
         unsafe {
@@ -93,6 +109,44 @@ impl Drop for Import {
             self.dev.device.free_memory(self.memory, None);
         }
     }
+}
+
+/// A surface's planes as images in the block layout NVDEC wrote, which the GPU's sampler detiles
+/// and filters itself. Y lies over the import. `CbCr` lies over a second import, of the surface's
+/// tail ([`tail`]): the driver binds an image only in steps of the image's alignment.
+struct Textures {
+    dev: Arc<GpuDevice>,
+    images: [vk::Image; 2],
+    views: [vk::ImageView; 2],
+    tail: vk::DeviceMemory,
+    /// One over each image's size in texels: Y's width and height, then `CbCr`'s.
+    texel: [f32; 4],
+    /// The `CbCr` image's row the plane starts at.
+    chroma_row: u32,
+}
+
+impl Drop for Textures {
+    fn drop(&mut self) {
+        // SAFETY: as the import's drop, which runs this first; null handles are no-ops.
+        unsafe {
+            for view in self.views {
+                self.dev.device.destroy_image_view(view, None);
+            }
+            for image in self.images {
+                self.dev.device.destroy_image(image, None);
+            }
+            self.dev.device.free_memory(self.tail, None);
+        }
+    }
+}
+
+/// Whether surfaces go out as images the sampler reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sampling {
+    /// No check has read a surface through its images yet.
+    Untried,
+    On,
+    Off,
 }
 
 /// The check's copy out of a surface into memory the CPU reads.
@@ -118,6 +172,44 @@ impl Drop for Readback {
     }
 }
 
+impl Readback {
+    /// Records with `record`, submits and waits for the GPU.
+    fn run(&self, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+        let dev = &self.dev;
+        // SAFETY: the command buffer and fence are this read-back's and idle, since every run
+        // waits them; `record` gets the buffer while it is recording.
+        unsafe {
+            dev.device
+                .reset_command_buffer(self.cmd, vk::CommandBufferResetFlags::empty())?;
+            dev.device.begin_command_buffer(
+                self.cmd,
+                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            record(self.cmd);
+            dev.device.end_command_buffer(self.cmd)?;
+            let cmds = [self.cmd];
+            {
+                let _q = dev.vkd.queue_lock.guard();
+                dev.device.queue_submit(
+                    dev.queue,
+                    &[vk::SubmitInfo::default().command_buffers(&cmds)],
+                    self.fence,
+                )?;
+            }
+            let waited = dev.device.wait_for_fences(&[self.fence], true, 1_000_000_000);
+            dev.device.reset_fences(&[self.fence])?;
+            waited.context("wait for the read-back's commands")
+        }
+    }
+
+    /// The first `atoms` atoms a run copied out.
+    fn atoms(&self, atoms: usize) -> &[u8] {
+        assert!(atoms as u64 * 16 <= CHECK_BYTES);
+        // SAFETY: `ptr` maps `CHECK_BYTES` of host-coherent memory, and no run is in flight.
+        unsafe { std::slice::from_raw_parts(self.ptr, atoms * 16) }
+    }
+}
+
 /// Decoder surfaces published to the presenter's slot as they are.
 pub struct InPlace {
     dev: Arc<GpuDevice>,
@@ -128,7 +220,8 @@ pub struct InPlace {
     host: ash::ext::external_memory_host::Device,
     /// Oldest first.
     imports: Vec<Arc<Import>>,
-    readback: Option<Readback>,
+    readback: Readback,
+    sampling: Sampling,
 }
 
 // SAFETY: the read-back pointer maps memory this value owns, read only by `check` under
@@ -157,6 +250,8 @@ impl InPlace {
         }
         let host = ash::ext::external_memory_host::Device::new(&dev.instance, &dev.device);
         Ok(Self {
+            readback: readback(&dev)?,
+            sampling: Sampling::Untried,
             dev,
             slot,
             color,
@@ -164,7 +259,6 @@ impl InPlace {
             e2e: spec.video_e2e.clone(),
             host,
             imports: Vec::new(),
-            readback: None,
         })
     }
 
@@ -178,12 +272,26 @@ impl InPlace {
         hold: Box<dyn Any + Send + Sync>,
     ) -> Result<()> {
         let import = self.import(s)?;
+        let (planes, layout) = match (&import.textures, self.sampling) {
+            (Some(t), Sampling::On) => (
+                Planes::Sampled {
+                    views: t.views,
+                    texel: t.texel,
+                    chroma_row: t.chroma_row,
+                },
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            ),
+            _ => (
+                Planes::Tiled {
+                    views: import.views,
+                    pitch: s.pitch,
+                },
+                vk::ImageLayout::UNDEFINED,
+            ),
+        };
         self.slot.publish(Picture {
-            planes: Planes::Tiled {
-                views: import.views,
-                pitch: s.pitch,
-            },
-            layout: vk::ImageLayout::UNDEFINED,
+            planes,
+            layout,
             width: s.width,
             height: s.height,
             color: self.color,
@@ -203,8 +311,10 @@ impl InPlace {
         Ok(())
     }
 
-    /// Reads `s` back through the GPU at the addresses the tiled pass samples and compares it with
-    /// the same picture as the VIC wrote it, pitch-linear, into `y` and `uv`.
+    /// Reads `s` back through the GPU and compares it with the same picture as the VIC wrote it,
+    /// pitch-linear, into `y` and `uv`: at the addresses the tiled pass samples, and through the
+    /// surface's images until one such read has settled whether the sampler reads the planes.
+    /// A match through the images is a match.
     pub fn check(&mut self, s: &TiledSurface, y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize) -> Result<Check> {
         ensure!(
             s.width >= 32 && s.height >= 2,
@@ -214,11 +324,6 @@ impl InPlace {
         );
         let atoms = atoms(s, y_stride, uv_stride);
         let import = self.import(s)?;
-        let bytes = atoms.len() * 16;
-        if self.readback.is_none() {
-            self.readback = Some(readback(&self.dev, bytes as u64)?);
-        }
-        let rb = self.readback.as_ref().expect("made just above");
         let regions: Vec<vk::BufferCopy> = atoms
             .iter()
             .enumerate()
@@ -229,73 +334,49 @@ impl InPlace {
                     .size(16)
             })
             .collect();
-        let dev = &self.dev;
-        // SAFETY: the command buffer and fence are the read-back's and idle (each check waits
-        // them); the copy reads the import, which stays alive in the cache, into the read-back.
-        unsafe {
-            dev.device
-                .reset_command_buffer(rb.cmd, vk::CommandBufferResetFlags::empty())?;
-            dev.device.begin_command_buffer(
-                rb.cmd,
-                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
-            crate::util::memory_barrier(
-                dev,
-                rb.cmd,
-                (
-                    vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::ALL_COMMANDS,
-                    vk::AccessFlags2::HOST_WRITE | vk::AccessFlags2::MEMORY_WRITE,
-                ),
-                (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
-            );
-            dev.device.cmd_copy_buffer(rb.cmd, import.buffer, rb.buffer, &regions);
-            crate::util::memory_barrier(
-                dev,
-                rb.cmd,
-                (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE),
-                (vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ),
-            );
-            dev.device.end_command_buffer(rb.cmd)?;
-            let cmds = [rb.cmd];
-            {
-                let _q = dev.vkd.queue_lock.guard();
-                dev.device
-                    .queue_submit(dev.queue, &[vk::SubmitInfo::default().command_buffers(&cmds)], rb.fence)?;
+        let (dev, rb) = (&self.dev, &self.readback);
+        rb.run(|cmd| {
+            // SAFETY: `cmd` is recording; the copy reads the import, which stays alive in the
+            // cache, into the read-back.
+            unsafe {
+                from_decoder(dev, cmd);
+                dev.device.cmd_copy_buffer(cmd, import.buffer, rb.buffer, &regions);
+                to_host(dev, cmd);
             }
-            let waited = dev.device.wait_for_fences(&[rb.fence], true, 1_000_000_000);
-            dev.device.reset_fences(&[rb.fence])?;
-            waited.context("check read-back")?;
-        }
-        // SAFETY: `ptr` maps `bytes` of host-coherent memory the copy above finished writing.
-        let got = unsafe { std::slice::from_raw_parts(rb.ptr, bytes) };
-        let mut differ = 0;
-        let (mut lo, mut hi) = (u8::MAX, u8::MIN);
-        for (i, a) in atoms.iter().enumerate() {
-            let plane = if a.luma { y } else { uv };
-            let want = plane
-                .get(a.linear..a.linear + 16)
-                .context("the VIC's copy is smaller than the picture")?;
-            if a.luma {
-                lo = want.iter().fold(lo, |m, &b| m.min(b));
-                hi = want.iter().fold(hi, |m, &b| m.max(b));
+        })?;
+        let buffers = verdict(rb.atoms(atoms.len()), &atoms, y, uv)?;
+        let Some(t) = import.textures.as_ref().filter(|_| self.sampling == Sampling::Untried) else {
+            return Ok(buffers);
+        };
+        let images = read_textures(dev, rb, t, &atoms).and_then(|()| verdict(rb.atoms(atoms.len()), &atoms, y, uv));
+        match images {
+            Ok(Check::Flat) => {}
+            Ok(Check::Match { atoms, differ }) => {
+                tracing::info!(
+                    "in place: the surface's images read back as the VIC wrote it ({differ} of {atoms} atoms off); the sampler reads the planes"
+                );
+                self.sampling = Sampling::On;
+                return images;
             }
-            let read = &got[i * 16..i * 16 + 16];
-            differ += usize::from(read.iter().zip(want).any(|(g, w)| g.abs_diff(*w) > CHECK_TOLERANCE));
+            Ok(Check::Differ { atoms, differ }) => {
+                tracing::warn!(
+                    "in place: {differ} of {atoms} atoms read back otherwise through the surface's images; the planes stay texel buffers"
+                );
+                self.sampling = Sampling::Off;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "in place: no read-back through the surface's images, the planes stay texel buffers: {e:#}"
+                );
+                self.sampling = Sampling::Off;
+            }
         }
-        if hi.saturating_sub(lo) < CHECK_MIN_SPREAD {
-            return Ok(Check::Flat);
-        }
-        // A wrong layout or import reads back nearly every atom wrong; the VIC may round a few.
-        let atoms = atoms.len();
-        Ok(if differ * 32 <= atoms {
-            Check::Match { atoms, differ }
-        } else {
-            Check::Differ { atoms, differ }
-        })
+        Ok(buffers)
     }
 
-    /// The import of `s`, made on first sight. Imports of an older pool go, those still on
-    /// screen with their pictures; past [`MAX_IMPORTS`] the oldest that no picture holds goes.
+    /// The import of `s`, made on first sight, with its images unless a check found them wrong.
+    /// Imports of an older pool go, those still on screen with their pictures; past
+    /// [`MAX_IMPORTS`] the oldest that no picture holds goes.
     fn import(&mut self, s: &TiledSurface) -> Result<Arc<Import>> {
         self.imports.retain(|i| i.pool == s.pool);
         let base = s.base as usize;
@@ -307,7 +388,18 @@ impl InPlace {
                 self.imports.remove(at);
             }
         }
-        let import = Arc::new(make_import(&self.dev, &self.host, s)?);
+        let mut import = make_import(&self.dev, &self.host, s)?;
+        if self.sampling != Sampling::Off {
+            match make_textures(&self.dev, &self.host, &self.readback, s, import.memory) {
+                Ok(t) => import.textures = Some(t),
+                Err(e) if self.sampling == Sampling::On => return Err(e.context("images over the surface")),
+                Err(e) => {
+                    tracing::warn!("in place: no images over the surface, the planes stay texel buffers: {e:#}");
+                    self.sampling = Sampling::Off;
+                }
+            }
+        }
+        let import = Arc::new(import);
         self.imports.push(import.clone());
         Ok(import)
     }
@@ -339,9 +431,9 @@ fn make_import(
         buffer: vk::Buffer::null(),
         memory: vk::DeviceMemory::null(),
         views: [vk::BufferView::null(); 2],
+        textures: None,
     };
-    let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
-    let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(HOST_HANDLE);
     // SAFETY: the builders are locals that outlive the calls; `s.base` is 4 KiB aligned host
     // memory the decoder keeps for longer than the import, which the picture holds before it.
     unsafe {
@@ -353,35 +445,14 @@ fn make_import(
                 .push_next(&mut external),
             None,
         )?;
-        let mut props = vk::MemoryHostPointerPropertiesEXT::default();
-        (host.fp().get_memory_host_pointer_properties_ext)(dev.device.handle(), handle, s.base.cast(), &mut props)
-            .result()
-            .context("host pointer properties")?;
         let req = dev.device.get_buffer_memory_requirements(import.buffer);
         ensure!(
             req.size <= size,
             "the buffer wants {} bytes of a {size}-byte surface",
             req.size
         );
-        let bits = props.memory_type_bits & req.memory_type_bits;
-        // Cached keeps the decoder's pages as they are; a coherent import would make them uncached.
-        let ty = dev
-            .memory_type(bits, vk::MemoryPropertyFlags::HOST_CACHED)
-            .or_else(|| dev.memory_type(bits, vk::MemoryPropertyFlags::empty()))
-            .context("no memory type takes the decoder's surface")?;
-        let mut from_host = vk::ImportMemoryHostPointerInfoEXT::default()
-            .handle_type(handle)
-            .host_pointer(s.base.cast_mut().cast());
-        import.memory = dev
-            .device
-            .allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(size)
-                    .memory_type_index(ty)
-                    .push_next(&mut from_host),
-                None,
-            )
-            .context("import the decoder's surface")?;
+        import.memory =
+            import_host(dev, host, s.base, size, req.memory_type_bits).context("import the decoder's surface")?;
         dev.device.bind_buffer_memory(import.buffer, import.memory, 0)?;
         for (i, (format, offset, range)) in [
             (vk::Format::R8_UNORM, 0, chroma),
@@ -403,9 +474,330 @@ fn make_import(
     Ok(import)
 }
 
-/// The read-back for a check of `bytes`, with its command buffer and fence.
-fn readback(dev: &Arc<GpuDevice>, bytes: u64) -> Result<Readback> {
-    let (buffer, memory, ptr) = crate::util::host_buffer(dev, bytes, vk::BufferUsageFlags::TRANSFER_DST)?;
+/// `size` bytes of host memory at `ptr`, imported for an object that takes the memory types in
+/// `bits`.
+///
+/// # Safety
+/// `ptr` and `size` are 4 KiB multiples, and the memory stays mapped for as long as the import.
+unsafe fn import_host(
+    dev: &GpuDevice,
+    host: &ash::ext::external_memory_host::Device,
+    ptr: *const u8,
+    size: u64,
+    bits: u32,
+) -> Result<vk::DeviceMemory> {
+    let mut props = vk::MemoryHostPointerPropertiesEXT::default();
+    // SAFETY: the builders are locals that outlive the calls; the caller vouches for the memory.
+    unsafe {
+        (host.fp().get_memory_host_pointer_properties_ext)(dev.device.handle(), HOST_HANDLE, ptr.cast(), &mut props)
+            .result()
+            .context("host pointer properties")?;
+        let bits = props.memory_type_bits & bits;
+        // Cached keeps the decoder's pages as they are; a coherent import would make them uncached.
+        let ty = dev
+            .memory_type(bits, vk::MemoryPropertyFlags::HOST_CACHED)
+            .or_else(|| dev.memory_type(bits, vk::MemoryPropertyFlags::empty()))
+            .context("no memory type takes the decoder's surface")?;
+        let mut from_host = vk::ImportMemoryHostPointerInfoEXT::default()
+            .handle_type(HOST_HANDLE)
+            .host_pointer(ptr.cast_mut().cast());
+        Ok(dev.device.allocate_memory(
+            &vk::MemoryAllocateInfo::default()
+                .allocation_size(size)
+                .memory_type_index(ty)
+                .push_next(&mut from_host),
+            None,
+        )?)
+    }
+}
+
+/// `VkImageAlignmentControlCreateInfoMESA`, which ash 0.38 does not carry.
+#[repr(C)]
+struct AlignmentControl {
+    s_type: vk::StructureType,
+    p_next: *const c_void,
+    maximum_requested_alignment: u32,
+}
+
+// SAFETY: the struct is the C one, which extends `VkImageCreateInfo`.
+unsafe impl vk::ExtendsImageCreateInfo for AlignmentControl {}
+
+/// A sampled 2D image for host memory, its block capped at NVDEC's where the driver takes a cap.
+/// The caller destroys it.
+fn plane_image(dev: &GpuDevice, format: vk::Format, width: u32, height: u32) -> Result<vk::Image> {
+    let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(HOST_HANDLE);
+    let mut cap = AlignmentControl {
+        s_type: vk::StructureType::from_raw(1_000_575_002),
+        p_next: std::ptr::null(),
+        maximum_requested_alignment: BLOCK_BYTES,
+    };
+    let mut ci = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(format)
+        .extent(vk::Extent3D {
+            width,
+            height,
+            depth: 1,
+        })
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::PREINITIALIZED)
+        .push_next(&mut external);
+    if dev.alignment_control {
+        ci = ci.push_next(&mut cap);
+    }
+    // SAFETY: `ci` and its chain are locals that outlive the call.
+    Ok(unsafe { dev.device.create_image(&ci, None) }?)
+}
+
+/// Where a surface's `CbCr` image starts and how far it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tail {
+    /// The image's and its import's offset in the surface.
+    start: u64,
+    /// Bytes from there to the surface's end.
+    len: u64,
+    /// The image's rows, whole blocks of 16.
+    rows: u32,
+    /// The image's row the `CbCr` plane starts at.
+    chroma_row: u32,
+}
+
+/// The latest start for a `CbCr` image the driver can bind: on a host page, whole block rows
+/// before the plane, and a multiple of `align`, the image's alignment, before the surface's end.
+/// The driver maps an image in steps of `align` and not past its memory, and a surface's size is
+/// seldom such a multiple, so the image ends with the surface and starts where that leaves it.
+/// `None` when no start fits, or the picture's chroma would run past the image.
+fn tail(s: &TiledSurface, align: u64) -> Option<Tail> {
+    let block_row = u64::from(s.pitch) * 16;
+    let (size, chroma) = (s.size as u64, u64::from(s.chroma_offset));
+    let start = (0..=chroma / block_row)
+        .map(|k| chroma - k * block_row)
+        .find(|start| start % HOST_PAGE == 0 && (size - start) % align.max(1) == 0)?;
+    let len = size - start;
+    let rows = u32::try_from(len / block_row * 16).ok()?;
+    let chroma_row = u32::try_from((chroma - start) / u64::from(s.pitch)).ok()?;
+    (rows >= chroma_row + s.height.div_ceil(2)).then_some(Tail {
+        start,
+        len,
+        rows,
+        chroma_row,
+    })
+}
+
+/// The images over `s`, whose import is `whole`, left for the sampler to read; `rb` runs their
+/// one layout change.
+fn make_textures(
+    dev: &Arc<GpuDevice>,
+    host: &ash::ext::external_memory_host::Device,
+    rb: &Readback,
+    s: &TiledSurface,
+    whole: vk::DeviceMemory,
+) -> Result<Textures> {
+    let pitch = u64::from(s.pitch);
+    let (size, chroma) = (s.size as u64, u64::from(s.chroma_offset));
+    ensure!(
+        chroma % (pitch * 16) == 0,
+        "the CbCr plane at {chroma} starts inside a block row"
+    );
+    let y_rows = u32::try_from(chroma / pitch)?;
+    // Handles are filled in place: a failed step drops the images, which destroys what was made.
+    let mut t = Textures {
+        dev: dev.clone(),
+        images: [vk::Image::null(); 2],
+        views: [vk::ImageView::null(); 2],
+        tail: vk::DeviceMemory::null(),
+        texel: [0.0; 4],
+        chroma_row: 0,
+    };
+    let (y, c) = (vk::Format::R8_UNORM, vk::Format::R8G8_UNORM);
+    // SAFETY: the images bind memory imported from `s`, which the decoder keeps for longer than
+    // the import that holds these; the tail is whole pages inside the surface.
+    let at = unsafe {
+        t.images[0] = plane_image(dev, y, s.pitch, y_rows)?;
+        let req = dev.device.get_image_memory_requirements(t.images[0]);
+        ensure!(
+            req.size <= size,
+            "the Y image wants {} bytes of a {size}-byte surface",
+            req.size
+        );
+        dev.device
+            .bind_image_memory(t.images[0], whole, 0)
+            .context("bind the Y image")?;
+        let at = tail(s, req.alignment).context("no CbCr image fits the surface's tail")?;
+        t.images[1] = plane_image(dev, c, s.pitch / 2, at.rows)?;
+        let req = dev.device.get_image_memory_requirements(t.images[1]);
+        ensure!(
+            req.size <= at.len,
+            "the CbCr image wants {} bytes of a {}-byte tail",
+            req.size,
+            at.len
+        );
+        t.tail = import_host(
+            dev,
+            host,
+            s.base.add(usize::try_from(at.start)?),
+            at.len,
+            req.memory_type_bits,
+        )
+        .context("import the surface's tail")?;
+        dev.device
+            .bind_image_memory(t.images[1], t.tail, 0)
+            .context("bind the CbCr image")?;
+        at
+    };
+    t.views[0] = crate::util::view(dev, t.images[0], y)?;
+    t.views[1] = crate::util::view(dev, t.images[1], c)?;
+    rb.run(|cmd| {
+        for image in t.images {
+            // SAFETY: `cmd` is recording and the image is live.
+            unsafe {
+                crate::util::barrier(
+                    dev,
+                    cmd,
+                    image,
+                    vk::ImageLayout::PREINITIALIZED,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                    SAMPLER_READ,
+                );
+            }
+        }
+    })?;
+    t.texel = [
+        1.0 / s.pitch as f32,
+        1.0 / y_rows as f32,
+        2.0 / s.pitch as f32,
+        1.0 / at.rows as f32,
+    ];
+    t.chroma_row = at.chroma_row;
+    Ok(t)
+}
+
+const SAMPLER_READ: (vk::PipelineStageFlags2, vk::AccessFlags2) =
+    (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ);
+const COPY_READ: (vk::PipelineStageFlags2, vk::AccessFlags2) =
+    (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ);
+
+/// Orders the decoder's writes before a copy out of its surface.
+///
+/// # Safety
+/// `cmd` is recording on `dev`.
+unsafe fn from_decoder(dev: &GpuDevice, cmd: vk::CommandBuffer) {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        crate::util::memory_barrier(
+            dev,
+            cmd,
+            (
+                vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::ALL_COMMANDS,
+                vk::AccessFlags2::HOST_WRITE | vk::AccessFlags2::MEMORY_WRITE,
+            ),
+            COPY_READ,
+        );
+    }
+}
+
+/// Orders a copy into the read-back before the CPU's read of it.
+///
+/// # Safety
+/// `cmd` is recording on `dev`.
+unsafe fn to_host(dev: &GpuDevice, cmd: vk::CommandBuffer) {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        crate::util::memory_barrier(
+            dev,
+            cmd,
+            (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE),
+            (vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ),
+        );
+    }
+}
+
+/// Copies `atoms` out of a surface's images into the read-back, each where the buffer copy puts it.
+fn read_textures(dev: &GpuDevice, rb: &Readback, t: &Textures, atoms: &[Atom]) -> Result<()> {
+    let mut regions = [Vec::new(), Vec::new()];
+    for (i, a) in atoms.iter().enumerate() {
+        // An atom is 16 luma texels or 8 `CbCr` pairs.
+        let (plane, x, y, width) = if a.luma {
+            (0, a.x, a.y, 16)
+        } else {
+            (1, a.x / 2, a.y + t.chroma_row, 8)
+        };
+        regions[plane].push(
+            vk::BufferImageCopy::default()
+                .buffer_offset(i as u64 * 16)
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                )
+                .image_offset(vk::Offset3D {
+                    x: i32::try_from(x)?,
+                    y: i32::try_from(y)?,
+                    z: 0,
+                })
+                .image_extent(vk::Extent3D {
+                    width,
+                    height: 1,
+                    depth: 1,
+                }),
+        );
+    }
+    let (sampled, source) = (
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+    );
+    rb.run(|cmd| {
+        // SAFETY: `cmd` is recording; the images are live, held by the import the caller holds.
+        unsafe {
+            from_decoder(dev, cmd);
+            for (&image, regions) in t.images.iter().zip(&regions) {
+                crate::util::barrier(dev, cmd, image, sampled, source, SAMPLER_READ, COPY_READ);
+                dev.device
+                    .cmd_copy_image_to_buffer(cmd, image, source, rb.buffer, regions);
+                crate::util::barrier(dev, cmd, image, source, sampled, COPY_READ, SAMPLER_READ);
+            }
+            to_host(dev, cmd);
+        }
+    })
+}
+
+/// What the atoms read back into `got` say against the VIC's planes `y` and `uv`.
+fn verdict(got: &[u8], atoms: &[Atom], y: &[u8], uv: &[u8]) -> Result<Check> {
+    let mut differ = 0;
+    let (mut lo, mut hi) = (u8::MAX, u8::MIN);
+    for (i, a) in atoms.iter().enumerate() {
+        let plane = if a.luma { y } else { uv };
+        let want = plane
+            .get(a.linear..a.linear + 16)
+            .context("the VIC's copy is smaller than the picture")?;
+        if a.luma {
+            lo = want.iter().fold(lo, |m, &b| m.min(b));
+            hi = want.iter().fold(hi, |m, &b| m.max(b));
+        }
+        let read = &got[i * 16..i * 16 + 16];
+        differ += usize::from(read.iter().zip(want).any(|(g, w)| g.abs_diff(*w) > CHECK_TOLERANCE));
+    }
+    if hi.saturating_sub(lo) < CHECK_MIN_SPREAD {
+        return Ok(Check::Flat);
+    }
+    // A wrong layout or import reads back nearly every atom wrong; the VIC may round a few.
+    let atoms = atoms.len();
+    Ok(if differ * 32 <= atoms {
+        Check::Match { atoms, differ }
+    } else {
+        Check::Differ { atoms, differ }
+    })
+}
+
+/// The read-back for a check's atoms, with its command buffer and fence.
+fn readback(dev: &Arc<GpuDevice>) -> Result<Readback> {
+    let (buffer, memory, ptr) = crate::util::host_buffer(dev, CHECK_BYTES, vk::BufferUsageFlags::TRANSFER_DST)?;
     // Filled in place: a failed step drops the read-back, which destroys what was made.
     let mut rb = Readback {
         dev: dev.clone(),
@@ -435,11 +827,13 @@ fn readback(dev: &Arc<GpuDevice>, bytes: u64) -> Result<Readback> {
     Ok(rb)
 }
 
-/// One 16-byte atom of a check: its offset in the surface, and where the same bytes sit in the
-/// pitch-linear copy's luma or `CbCr` plane.
+/// One 16-byte atom of a check: its offset in the surface, its first byte's column and row in
+/// its plane, and where the same bytes sit in the pitch-linear copy's luma or `CbCr` plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Atom {
     surface: u64,
+    x: u32,
+    y: u32,
     luma: bool,
     linear: usize,
 }
@@ -465,6 +859,8 @@ fn atoms(s: &TiledSurface, y_stride: usize, uv_stride: usize) -> Vec<Atom> {
                 let x = (j * (row_bytes - 16) / (CHECK_GRID - 1)) & !15;
                 out.push(Atom {
                     surface: u64::from(base + block_linear(x, y, s.pitch)),
+                    x,
+                    y,
                     luma,
                     linear: y as usize * stride + x as usize,
                 });
@@ -535,5 +931,31 @@ mod tests {
         }
         let rows: std::collections::BTreeSet<u64> = atoms.iter().map(|a| a.linear as u64 / 2048).collect();
         assert!(rows.contains(&0) && rows.contains(&1079), "edge rows are sampled");
+    }
+
+    /// nvtegra's surfaces at 720p and 1080p, their planes 32-row aligned, under the console's
+    /// 64 KiB image alignment: the tail ends with the surface and holds every chroma row.
+    #[test]
+    fn the_tail_ends_with_the_surface() {
+        let surface = |pitch: u32, rows: u32, height: u32| TiledSurface {
+            base: std::ptr::null(),
+            size: (pitch * rows * 3 / 2) as usize,
+            pitch,
+            chroma_offset: pitch * rows,
+            width: pitch,
+            height,
+            pool: 0,
+        };
+        let hd = tail(&surface(1280, 736, 720), 65536).expect("720p");
+        assert_eq!((hd.start, hd.len, hd.rows, hd.chroma_row), (757_760, 655_360, 512, 144));
+        let full = tail(&surface(1920, 1088, 1080), 65536).expect("1080p");
+        assert_eq!(
+            (full.start, full.len, full.rows, full.chroma_row),
+            (1_167_360, 1_966_080, 1024, 480)
+        );
+        // A driver that binds anywhere starts the image at the plane.
+        assert_eq!(tail(&surface(1280, 736, 720), 1).expect("free").chroma_row, 0);
+        // No 64 KiB step from this surface's end lands on a block row of it.
+        assert_eq!(tail(&surface(64, 32, 32), 65536), None);
     }
 }

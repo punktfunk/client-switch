@@ -31,6 +31,14 @@ pub enum Planes {
     /// Y and `CbCr` texel buffers over a decoder's block-linear surface, `pitch` bytes a row:
     /// NV12 sampled in place (`in_place`).
     Tiled { views: [vk::BufferView; 2], pitch: u32 },
+    /// Y and `CbCr` images over a decoder's surface, in the block layout it was written in
+    /// (`in_place`). `texel` is one over each image's size: Y's width and height, then `CbCr`'s.
+    /// The picture is the Y image's top left; its chroma starts `chroma_row` rows down the other.
+    Sampled {
+        views: [vk::ImageView; 2],
+        texel: [f32; 4],
+        chroma_row: u32,
+    },
 }
 
 pub struct Picture {

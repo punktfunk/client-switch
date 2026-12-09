@@ -12,12 +12,14 @@ use pf_nx_vk::in_place::block_linear;
 use pf_nx_vk::{Check, GpuDevice, InPlace, Nv12Upload, Presenter, Target, TiledSurface, VideoSlot};
 use punktfunk_core::quic;
 
-const W: u32 = 200;
-const H: u32 = 120;
-/// NVDEC's pitch for `W` (64-byte aligned) and its plane height (32-row aligned).
-const PITCH: u32 = 256;
-const CHROMA_OFFSET: u32 = PITCH * 128;
-const SIZE: usize = (CHROMA_OFFSET + PITCH * 64) as usize;
+const W: u32 = 300;
+const H: u32 = 90;
+/// NVDEC's pitch for `W` (64-byte aligned) and its plane height (32-row aligned). The `CbCr`
+/// plane then starts between host pages, so its image starts 32 rows above it.
+const PITCH: u32 = 320;
+const CHROMA_OFFSET: u32 = PITCH * 96;
+/// Whole pages, as nvtegra maps a surface.
+const SIZE: usize = ((CHROMA_OFFSET + PITCH * 48) as usize).next_multiple_of(4096);
 
 fn luma(x: u32, y: u32) -> u8 {
     ((x * 7 + y * 13 + (x * y) % 31) & 0xff) as u8
@@ -190,6 +192,51 @@ fn tiled_pass_draws_what_the_upload_draws_scaled() {
         return;
     };
     assert!(max_diff(&want, &got) <= 8, "differs by {}", max_diff(&want, &got));
+}
+
+/// The picture drawn onto a `width`×`height` output through the upload, and from a surface's
+/// images once a check has turned them on. lavapipe lays an image out in rows, so there the images
+/// read a surface written pitch-linear right; NVDEC's blocks take the console's driver.
+fn draw_sampled(width: u32, height: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let dev = device(width, height)?;
+    let slot = Arc::new(VideoSlot::default());
+    let mut presenter = Presenter::new(dev.clone(), slot.clone()).expect("presenter");
+    presenter.set_stream(true, Fit::Contain);
+    let spec = spec();
+    let mut upload = Nv12Upload::new(dev.clone(), slot.clone(), &spec).expect("upload");
+    let mut lane = InPlace::new(dev, slot, &spec).expect("in-place lane");
+    let surface = Surface::new(false);
+
+    let planes = upload.stage().expect("stage");
+    let (y, uv) = linear(planes.y_stride);
+    planes.y[..y.len()].copy_from_slice(&y);
+    planes.uv[..uv.len()].copy_from_slice(&uv);
+    assert!(upload.commit(W, H, 0, None).expect("commit"));
+    let want = frame(&mut presenter);
+    let stride = PITCH as usize;
+    let (y, uv) = linear(stride);
+    let verdict = lane.check(&surface.tiled(), &y, stride, &uv, stride).expect("check");
+    assert_eq!(verdict, Check::Match { atoms: 512, differ: 0 }, "the images read rows");
+    lane.publish(&surface.tiled(), 0, None, Box::new(())).expect("publish");
+    let got = frame(&mut presenter);
+
+    presenter.set_stream(false, Fit::Contain);
+    drop(presenter);
+    drop(lane);
+    Some((want, got))
+}
+
+/// Both passes filter through the sampler, the sampled one at positions it clamps itself.
+#[test]
+fn sampled_pass_draws_what_the_upload_draws() {
+    for (width, height) in [(W, H), (W * 3 / 2, H * 3 / 2)] {
+        let Some((want, got)) = draw_sampled(width, height) else {
+            return;
+        };
+        let differ = max_diff(&want, &got);
+        eprintln!("sampled at {width}x{height}: differs by {differ}");
+        assert!(differ <= 3, "at {width}x{height} differs by {differ}");
+    }
 }
 
 /// The picture drawn in place onto a `width`×`height` output.

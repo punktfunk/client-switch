@@ -51,6 +51,9 @@ unsafe impl Send for Target {}
 // SAFETY: as above; nothing reads through the pointer on this side.
 unsafe impl Sync for Target {}
 
+/// ash 0.38 has no name for it.
+const ALIGNMENT_CONTROL: &CStr = c"VK_MESA_image_alignment_control";
+
 /// The device every part of the title draws and decodes on. Dropping idles and destroys it.
 pub struct GpuDevice {
     pub entry: ash::Entry,
@@ -65,6 +68,8 @@ pub struct GpuDevice {
     pub vkd: VulkanDecodeDevice,
     /// `VK_EXT_external_memory_host` is on: host memory can be imported.
     pub host_import: bool,
+    /// `VK_MESA_image_alignment_control` is on: an image can ask for a smaller block.
+    pub alignment_control: bool,
     pub target: Target,
     messenger: Option<Messenger>,
 }
@@ -226,6 +231,12 @@ impl GpuDevice {
         if host_import {
             device_exts.push(ash::ext::external_memory_host::NAME);
         }
+        let alignment_control = offered
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(ALIGNMENT_CONTROL));
+        if alignment_control {
+            device_exts.push(ALIGNMENT_CONTROL);
+        }
         let ext_ptrs: Vec<*const std::ffi::c_char> = device_exts.iter().map(|n| n.as_ptr()).collect();
         let prio = [1.0f32];
         let queue_ci = [vk::DeviceQueueCreateInfo::default()
@@ -310,6 +321,7 @@ impl GpuDevice {
             name: p.name,
             vkd,
             host_import,
+            alignment_control,
             target,
             messenger: None,
         })
