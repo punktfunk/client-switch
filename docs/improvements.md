@@ -347,6 +347,17 @@ the tester's host.
   changes.
 - **`slot[10s]` is logged under both intents**: `left behind 0:… 1:… 2+:…` counts the takes
   that left a picture waiting, and `caught up` the skips.
+- **NVDEC's top clock is asked again after the picture is out.** nvtegra rescales NVDEC every
+  20 pictures with a request that blocks until the clock is set. Docked, the title asks the top
+  clock back with the same request, and did so before it handed the picture on. Docked decode
+  ran 1.9 ms in the mean with 3.6 to 7 ms the longest of a window (round 3's log on PR 38), which
+  bounds a request at a few ms. `nvdec[10s]` adds `the top clock asked again N times max … ms`.
+- **A picture that fills the output is drawn without a clear before it** (`pass_cover`). A
+  letterboxed picture and the menu keep the clear.
+- **At one to one the chroma is read by the pixel's parity.** An even column sits on a chroma
+  column, whose neighbour had weight zero and was fetched all the same: four fetches a pixel in
+  the mean where there were five. The scaled path is unchanged.
+- **The stream's 10 s summary reads the clocks once**, not twice.
 
 **The test.** Handheld, Lowest latency, no marker, stock clocks, fifteen minutes of one game.
 
@@ -356,6 +367,9 @@ the tester's host.
 | `slot[10s]`: `caught up`, `left behind` | `caught up` 0 or 1 in most windows; `left behind 2+` 0 outside a stall |
 | end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
 | the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
+| `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
+| Docked: `nvdec[10s]` `the top clock asked again N times max … ms` | about 30 asks a window; the longest says what each 20th picture waited before |
+| The eye, handheld and docked with black bars (a 4:3 game) | the picture's colours as before; the bars black |
 
 ### What a datagram costs: the instruments
 
