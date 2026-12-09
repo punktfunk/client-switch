@@ -167,6 +167,11 @@ texel buffers` line with the reason. On the first: `compose on the gpu` in `stat
 5.2 ms of the earlier logs, `GPU room` and `picture taken` in `present[10s]` later by the
 difference, and the picture right, handheld and docked at 1080p.
 
+**The first run** (NOTES, 2026-12-09; a Mariko OLED handheld at 720p, GPU 307.2 MHz). The images
+read back as the VIC wrote them in each of three streams, 0 of 512 atoms off. Composition took
+1.10 ms where the texel buffers took 4.73, and the take moved from about 9 ms after the vblank
+to 12.6 at the starting margin. Docked at 1080p is not run yet.
+
 ### NVDEC's top clock in handheld
 
 nvtegra rescales NVDEC every 20 pictures so that one takes about a frame interval
