@@ -84,6 +84,8 @@ fn chip(p: &pf_client_core::presets::StreamPreset) -> pf_console_ui::PresetChip 
 struct SweepTarget {
     key: String,
     addr: String,
+    /// A paired host's other addresses (`prev_addrs`), asked in order when `addr` is silent.
+    prev_addrs: Vec<String>,
     port: u16,
     mgmt: u16,
     fingerprint: Option<[u8; 32]>,
@@ -98,6 +100,8 @@ struct Swept {
     key: String,
     online: bool,
     rights: Option<PowerRights>,
+    /// The other address the host answered at as itself, its record's to move to.
+    moved_to: Option<String>,
 }
 
 pub(crate) struct Service {
@@ -961,6 +965,11 @@ impl Service {
                     screens: h.is_paired() && self.screens_due(&key),
                     key,
                     addr: h.addr.clone(),
+                    prev_addrs: if h.is_paired() {
+                        h.prev_addrs.clone()
+                    } else {
+                        Vec::new()
+                    },
                     port: h.port,
                     mgmt: h.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
                     fingerprint: h.fingerprint(),
@@ -986,19 +995,24 @@ impl Service {
             .name("pf-console-sweep".into())
             .spawn(move || {
                 for t in targets {
-                    let online = punktfunk_core::client::NativeClient::probe(&t.addr, t.port, budget::PROBE);
+                    let who =
+                        |addr: &str| punktfunk_core::client::NativeClient::probe_identity(addr, t.port, budget::PROBE);
+                    let at = answers_at(&t, who).map(str::to_string);
+                    let online = at.is_some();
+                    let addr = at.as_deref().unwrap_or(&t.addr);
                     let (id, pin) = store::mgmt_certs(&identity, t.fingerprint, t.pq);
                     // Only a paired host that answered has anything to say about power, and
                     // only that pairing's own access mask decides it.
                     let rights = (online && pin.is_some())
-                        .then(|| power::probe_rights(&t.addr, t.mgmt, id, pin).ok())
+                        .then(|| power::probe_rights(addr, t.mgmt, id, pin).ok())
                         .flatten();
                     if online && t.screens {
-                        let answer = screens::fetch(&t.addr, t.mgmt, id, pin);
+                        let answer = screens::fetch(addr, t.mgmt, id, pin);
                         let _ = screens_tx.send((t.key.clone(), answer));
                     }
                     if tx
                         .send(Swept {
+                            moved_to: at.filter(|a| *a != t.addr),
                             key: t.key,
                             online,
                             rights,
@@ -1018,6 +1032,9 @@ impl Service {
         loop {
             match rx.try_recv() {
                 Ok(s) => {
+                    if let Some(addr) = &s.moved_to {
+                        self.move_host(&s.key, addr);
+                    }
                     // A sweep repeats what is already shown far more often than it changes it.
                     let was_online = self.reachable.insert(s.key.clone(), s.online);
                     let old_rights = match s.rights {
@@ -1035,6 +1052,28 @@ impl Service {
         }
         if done {
             self.sweep = None;
+        }
+    }
+
+    /// Moves the saved host `key` names to `addr`, where the sweep found it answering as itself.
+    /// The address it leaves joins `prev_addrs`, and a selection on it follows.
+    fn move_host(&self, key: &str, addr: &str) {
+        let moved = self.store.edit(|state| {
+            let Some(i) = shared::find_known(&state.known_hosts, key) else {
+                return false;
+            };
+            let h = &mut state.known_hosts[i];
+            let (left, port) = (h.addr.clone(), h.port);
+            if !h.move_to(addr, port) {
+                return false;
+            }
+            if state.selected_host == Some((left, port)) {
+                state.selected_host = Some((addr.to_string(), port));
+            }
+            true
+        });
+        if moved {
+            tracing::info!("console: a saved host now answers at {addr}");
         }
     }
 
@@ -1246,6 +1285,16 @@ impl Service {
 /// A function rather than the comparison written out at each of its three call sites: the two
 /// types carry the address under different names (`KnownHost::host`, `DiscoveredHost::addr`),
 /// and inline that mismatch reads as a copy-paste slip to a human and to clippy alike.
+/// Where a swept host answers: its address, else the first of its other addresses that does.
+/// `who` names the certificate answering at an address. A pinned host counts only where its own
+/// answers: a stranger can hold an old lease.
+fn answers_at(t: &SweepTarget, who: impl Fn(&str) -> Option<[u8; 32]>) -> Option<&str> {
+    std::iter::once(&t.addr)
+        .chain(&t.prev_addrs)
+        .find(|a| who(a).is_some_and(|fp| t.fingerprint.is_none_or(|want| fp == want)))
+        .map(String::as_str)
+}
+
 fn same_host(h: &KnownHost, d: &DiscoveredHost) -> bool {
     // Compared as pairs, not as two `&&`-ed equalities: with the address fields spelled
     // differently on the two types, that shape reads as a typo to `suspicious_operation_groupings`.
@@ -1525,5 +1574,33 @@ mod tests {
         assert_eq!(typed(" desk.lan:9800 "), ("desk.lan".into(), 9800));
         assert_eq!(typed("[fd00::1]"), ("fd00::1".into(), 9777));
         assert_eq!(typed("192.168.1.20"), ("192.168.1.20".into(), 9777));
+    }
+
+    /// Away from home the LAN address is silent and the Tailscale one answers. An old address
+    /// a stranger now holds is not the host, and a host saved by address takes any answer.
+    #[test]
+    fn a_sweep_finds_the_host_where_its_certificate_answers() {
+        let target = |fingerprint| super::SweepTarget {
+            key: String::new(),
+            addr: "192.168.1.2".into(),
+            prev_addrs: vec!["10.0.0.9".into(), "100.64.0.2".into()],
+            port: 9777,
+            mgmt: 47_990,
+            fingerprint,
+            pq: None,
+            screens: false,
+        };
+        let away = |addr: &str| match addr {
+            "10.0.0.9" => Some([0x11; 32]),
+            "100.64.0.2" => Some([0x5a; 32]),
+            _ => None,
+        };
+        assert_eq!(super::answers_at(&target(Some([0x5a; 32])), away), Some("100.64.0.2"));
+        assert_eq!(
+            super::answers_at(&target(Some([0x5a; 32])), |_| Some([0x5a; 32])),
+            Some("192.168.1.2")
+        );
+        assert_eq!(super::answers_at(&target(Some([0x22; 32])), away), None);
+        assert_eq!(super::answers_at(&target(None), away), Some("10.0.0.9"));
     }
 }
