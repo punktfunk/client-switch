@@ -119,22 +119,29 @@ impl KnownHost {
     }
 }
 
-/// Upserts by `(addr, port)`. An unpaired new record keeps the existing fingerprint and the
-/// ML-DSA-87 pin beside it (a fresh mDNS discovery shouldn't clobber a paired host); a paired
-/// one brings its own, so a pairing that answered no pin clears the old one. `mac` and `os` are
-/// kept when the new record learned none. The record's id, its profile bindings and pinned
-/// cards, `wol_auto` and the exit action are *always* kept from the existing record: only their
-/// own screens change them, so no add/edit/re-pair flow may clobber any.
+/// Upserts by pinned fingerprint, else by `(addr, port)`: a host is one record. A pairing at
+/// another of its addresses moves the record there, keeping the card's name and the address it
+/// leaves (`prev_addrs`), and retires the unpaired record Add host saved at the new address.
+///
+/// An unpaired new record keeps the existing fingerprint and the ML-DSA-87 pin beside it (a
+/// fresh mDNS discovery shouldn't clobber a paired host); a paired one brings its own, so a
+/// pairing that answered no pin clears the old one. `mac` and `os` are kept when the new record
+/// learned none. The record's id, its profile bindings and pinned cards, `wol_auto` and the
+/// exit action are *always* kept from the existing record: only their own screens change them.
 ///
 /// Returns the inserted record when it was genuinely new, so the caller can seed what a first
-/// sighting gets ([`seed_new_host_profiles`]) without looking it up again. `None` for a merge:
-/// re-adding or re-pairing a host must not re-seed anything.
+/// sighting gets ([`seed_new_host_profiles`]). `None` for a merge, which must not re-seed.
 pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Option<&mut KnownHost> {
-    let Some(at) = hosts.iter().position(|h| h.addr == new.addr && h.port == new.port) else {
+    let pinned = |h: &KnownHost| pf_client_core::trust::same_pin(&h.fp_hex, &new.fp_hex) == Some(true);
+    let here = |h: &KnownHost| h.addr == new.addr && h.port == new.port;
+    let Some(at) = hosts.iter().position(pinned).or_else(|| hosts.iter().position(here)) else {
         hosts.push(new);
         return hosts.last_mut();
     };
     let existing = &mut hosts[at];
+    if existing.move_to(&new.addr, new.port) {
+        new.name.clone_from(&existing.name);
+    }
     if !new.is_paired() {
         new.fp_hex.clone_from(&existing.fp_hex);
         new.paired = existing.paired;
@@ -151,51 +158,82 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Opti
     new.preset_id.clone_from(&existing.preset_id);
     new.pinned_presets.clone_from(&existing.pinned_presets);
     new.game_presets.clone_from(&existing.game_presets);
+    new.prev_addrs.clone_from(&existing.prev_addrs);
     new.wol_auto = existing.wol_auto;
     new.exit_action = existing.exit_action;
     *existing = new;
+    let (addr, port, paired) = (existing.addr.clone(), existing.port, existing.is_paired());
+    if paired {
+        hosts.retain(|h| h.is_paired() || (h.addr.as_str(), h.port) != (addr.as_str(), port));
+    }
     None
 }
 
+impl KnownHost {
+    /// Takes in another record of this host: its addresses, and its bindings where this record
+    /// has none.
+    fn absorb(&mut self, twin: Self) {
+        let Self {
+            shared: t,
+            wol_auto,
+            exit_action,
+        } = twin;
+        for addr in std::iter::once(t.addr).chain(t.prev_addrs) {
+            if addr != self.addr && !self.prev_addrs.contains(&addr) {
+                self.prev_addrs.push(addr);
+            }
+        }
+        self.prev_addrs.truncate(pf_client_core::trust::PREV_ADDRS_MAX);
+        if self.mac.is_empty() {
+            self.mac = t.mac;
+        }
+        if self.os.is_empty() {
+            self.os = t.os;
+        }
+        self.mgmt_port = self.mgmt_port.or(t.mgmt_port);
+        self.preset_id = self.preset_id.take().or(t.preset_id);
+        self.profile = self.profile.take().or(t.profile);
+        for id in t.pinned_presets {
+            if !self.pinned_presets.contains(&id) {
+                self.pinned_presets.push(id);
+            }
+        }
+        for (game, preset) in t.game_presets {
+            self.game_presets.entry(game).or_insert(preset);
+        }
+        self.wol_auto |= wol_auto;
+        if self.exit_action == ExitAction::None {
+            self.exit_action = exit_action;
+        }
+    }
+}
+
 /// Follows a paired host to the address it now advertises from, matched by its pinned
-/// fingerprint, so a DHCP move doesn't leave the record offline and a re-add doesn't save
-/// it twice. `advertised` says whether some advert currently comes from an address: a record
-/// whose own address still advertises is a second interface, not a move, and stays put.
+/// fingerprint, so a DHCP move doesn't leave the record offline. The address it leaves joins
+/// `prev_addrs`, where the sweep finds it again (a Tailscale address, away from home).
+/// `advertised` says whether some advert currently comes from an address: a record whose own
+/// address still advertises is a second interface, not a move, and stays put.
 ///
 /// The advert is unauthenticated, but the pin is what every connection checks, so a forged
 /// one can only point the record at an address whose handshake then fails.
 ///
-/// With no record at the advert's address, the record that pins `fp_hex` moves there. With
-/// one there that pins the same certificate, the others pinning it are dropped as
-/// duplicates. Returns whether anything changed.
+/// Moves nothing when a record already holds the advert's address. Returns whether one moved.
 pub fn follow_moved_host(
-    hosts: &mut Vec<KnownHost>,
+    hosts: &mut [KnownHost],
     fp_hex: &str,
     addr: &str,
     port: u16,
     advertised: impl Fn(&str, u16) -> bool,
 ) -> bool {
-    if fp_hex.is_empty() {
+    if fp_hex.is_empty() || hosts.iter().any(|h| (h.addr.as_str(), h.port) == (addr, port)) {
         return false;
     }
     let stale =
         |h: &KnownHost| h.fp_hex == fp_hex && (h.addr.as_str(), h.port) != (addr, port) && !advertised(&h.addr, h.port);
-    match hosts.iter().find(|h| (h.addr.as_str(), h.port) == (addr, port)) {
-        Some(here) if here.fp_hex == fp_hex => {
-            let before = hosts.len();
-            hosts.retain(|h| !stale(h));
-            hosts.len() != before
-        }
-        Some(_) => false,
-        None => {
-            let Some(moved) = hosts.iter_mut().find(|h| stale(h)) else {
-                return false;
-            };
-            moved.addr = addr.to_string();
-            moved.port = port;
-            true
-        }
-    }
+    hosts
+        .iter_mut()
+        .find(|h| stale(h))
+        .is_some_and(|h| h.move_to(addr, port))
 }
 
 fn unique_profile_name(catalog: &[StreamPreset], wanted: &str) -> String {
@@ -414,8 +452,38 @@ impl Persisted {
         self.known_hosts.iter().find(|h| h.is_named(name)).and_then(|h| h.pq())
     }
 
-    /// Holds `pin` as the ML-DSA-87 pin of the host named `name`, on every record that names it:
-    /// records are kept per address, so one host can have two. Returns whether a record changed.
+    /// Folds host records that pin one certificate into the first of them, so the host is one card
+    /// with one key. Builds before [`upsert_known_host`] keyed by fingerprint saved a record per
+    /// address. The others' addresses join its `prev_addrs`, their bindings fill only what it
+    /// lacks, and a default host or selection naming one of them moves to it.
+    /// Returns whether any record folded.
+    pub fn fold_twin_hosts(&mut self) -> bool {
+        let hosts = &mut self.known_hosts;
+        let before = hosts.len();
+        let mut i = 0;
+        while i < hosts.len() {
+            let mut j = i + 1;
+            while j < hosts.len() {
+                if pf_client_core::trust::same_pin(&hosts[i].fp_hex, &hosts[j].fp_hex) != Some(true) {
+                    j += 1;
+                    continue;
+                }
+                let twin = hosts.remove(j);
+                if twin.id.is_some() && self.settings.default_host == twin.id {
+                    self.settings.default_host.clone_from(&hosts[i].id);
+                }
+                if self.selected_host == Some((twin.addr.clone(), twin.port)) {
+                    self.selected_host = Some((hosts[i].addr.clone(), hosts[i].port));
+                }
+                hosts[i].absorb(twin);
+            }
+            i += 1;
+        }
+        hosts.len() != before
+    }
+
+    /// Holds `pin` as the ML-DSA-87 pin of the host named `name`, on every record that names it.
+    /// Returns whether a record changed.
     pub fn keep_pq_pin(&mut self, name: &[u8; 32], pin: Option<PqPin>) -> bool {
         let mut changed = false;
         for host in self.known_hosts.iter_mut().filter(|h| h.is_named(name)) {
@@ -558,11 +626,11 @@ mod tests {
         let mut hosts = vec![paired_at("192.168.0.137", 0x5a)];
         assert!(follow_moved_host(&mut hosts, &fp, "192.168.0.10", 9777, quiet));
         assert_eq!(hosts[0].addr, "192.168.0.10");
-
-        let mut hosts = vec![paired_at("192.168.0.137", 0x5a), paired_at("192.168.0.10", 0x5a)];
-        assert!(follow_moved_host(&mut hosts, &fp, "192.168.0.10", 9777, quiet));
-        assert_eq!(hosts.len(), 1, "the stale duplicate is dropped");
-        assert_eq!(hosts[0].addr, "192.168.0.10");
+        assert_eq!(
+            hosts[0].prev_addrs,
+            ["192.168.0.137"],
+            "the address it left stays a way back"
+        );
 
         // A second interface that still advertises is not a move.
         let mut hosts = vec![paired_at("192.168.0.137", 0x5a)];
@@ -576,6 +644,77 @@ mod tests {
         let mut hosts = vec![paired_at("192.168.0.137", 0x5a), paired_at("192.168.0.10", 0x11)];
         assert!(!follow_moved_host(&mut hosts, &fp, "192.168.0.10", 9777, quiet));
         assert_eq!(hosts.len(), 2);
+    }
+
+    /// Add host at the Tailscale address of a host paired on the LAN, then pair there: still one
+    /// record, named as before, at the address it paired at, with the LAN one kept behind it.
+    #[test]
+    fn a_pairing_at_a_second_address_keeps_one_record() {
+        let mut ht = paired_at("192.168.1.2", 0x5a);
+        ht.name = "ht".into();
+        ht.bind_game_preset("doom", Some("p1"));
+        let tl = KnownHost {
+            shared: pf_client_core::trust::KnownHost {
+                name: "tl".into(),
+                addr: "100.64.0.2".into(),
+                port: 9777,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut hosts = vec![ht.clone(), tl];
+
+        let mut pairing = paired_at("100.64.0.2", 0x5a);
+        pairing.name = "tl".into();
+        assert!(
+            upsert_known_host(&mut hosts, pairing).is_none(),
+            "a merge seeds nothing"
+        );
+
+        assert_eq!(hosts.len(), 1, "the placeholder Add host saved is retired");
+        let h = &hosts[0];
+        assert_eq!((h.name.as_str(), h.addr.as_str()), ("ht", "100.64.0.2"));
+        assert_eq!(h.prev_addrs, ["192.168.1.2"]);
+        assert_eq!((h.id.as_ref(), h.game_profile("doom")), (ht.id.as_ref(), Some("p1")));
+    }
+
+    /// The LAN and Tailscale records an older build saved fold into the first: one card, both
+    /// addresses, the second record's bindings where the first had none, and the default host
+    /// and selection that named the second now name the first.
+    #[test]
+    fn twin_records_fold_into_the_first() {
+        let mut ht = paired_at("192.168.1.2", 0x5a);
+        ht.bind_game_preset("doom", Some("p1"));
+        let mut tl = paired_at("100.64.0.2", 0x5a);
+        tl.fp_hex.make_ascii_uppercase();
+        tl.bind_game_preset("doom", Some("p2"));
+        tl.bind_game_preset("quake", Some("p3"));
+        tl.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+        tl.wol_auto = true;
+        let other = paired_at("192.168.1.3", 0x11);
+        let mut state = Persisted {
+            selected_host: Some(("100.64.0.2".into(), 9777)),
+            known_hosts: vec![ht.clone(), other, tl.clone()],
+            ..Persisted::default()
+        };
+        state.settings.default_host.clone_from(&tl.id);
+
+        assert!(state.fold_twin_hosts());
+        let hosts = &state.known_hosts;
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(state.settings.default_host, ht.id);
+        assert_eq!(state.selected_host, Some(("192.168.1.2".into(), 9777)));
+        let h = &hosts[0];
+        assert_eq!(h.addr, "192.168.1.2");
+        assert_eq!(h.prev_addrs, ["100.64.0.2"]);
+        assert_eq!(
+            (h.game_profile("doom"), h.game_profile("quake")),
+            (Some("p1"), Some("p3"))
+        );
+        assert_eq!(h.mac, ["aa:bb:cc:dd:ee:ff"]);
+        assert!(h.wol_auto);
+        assert_eq!(hosts[1].addr, "192.168.1.3", "another certificate stays its own host");
+        assert!(!state.fold_twin_hosts(), "nothing left to fold");
     }
 
     /// A pairing writes the pin it answered and clears an old one when it answered none. An

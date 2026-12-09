@@ -321,3 +321,34 @@ record their clocks; the numbers below are under that profile unless an item say
     and the next late arrival repeated a refresh.
   - A model of those arrivals gives 30 skips and repeats a minute with a skip after 30 takes
     and 0.1 with one after 3,600, both about 25 ms from arrival to the glass.
+- The same console on a 30 fps game over a VPN path (2026-12-09; two more logs of `e099010`,
+  720p at 60, Smoothness at one frame, round trip 32 to 41 ms where the first run had 7).
+  - About 300 pictures to 600 refreshes. No due time held one, and no picture stood behind
+    another for longer than the next take: at half the panel's rate nothing arrives in that
+    refresh, so the slot kept no cushion under either intent.
+  - End to end at p95 sat a refresh or two above p50 in 11 of one session's 14 windows and 2 of
+    the other's 10: one picture in twenty or more was shown that much later than its neighbours.
+    Audio packets came up to 40 to 61 ms apart in every window, 17 to 26 on the first run.
+  - A window with the pictures' wait in the slot at 3 ms p50 and 17 ms p95 has the arrivals on
+    both sides of the take: each one after it is shown three refreshes after the last, and the
+    next one before it after one.
+  - A model of a 30 fps stream with arrivals in an 8 ms band, drifting 30 ppm against the
+    panel, has 330 such steps a minute. With a lone picture waiting a take for its place in
+    the stream's cadence it has 3 under Lowest latency and 0.2 under Smoothness, about 4 ms
+    later to the glass. With a picture 10 to 40 ms late every 2 s: 375 before, 58 and 42 after,
+    7 and 13 ms later. Streams at 60, 59.94, 57 and 40 fps come out the same refresh for
+    refresh, and one at 31 fps keeps its one short step in fifteen with no picture dropped.
+- The same console on PR 52's build at `204b2c1`, the planes read as textures (2026-12-09;
+  three logs, one with no stream; 720p at 60, a 60 fps game, Smoothness at one frame).
+  - The surface's images read back as the VIC wrote them in every stream, 0 of 512 atoms off.
+    Composition took 1.10 ms, 1.11 the longest of a window, where the texel buffers took 4.73.
+    The take moved to 12.6 ms after the vblank at the starting margin.
+  - On the LAN the arrivals sat on the take, centred 12.7 ms after the vblank in an 11 to
+    13 ms band. Past the first two windows each showed 597 to 601 pictures in 600 refreshes
+    with 0 or 1 unseen.
+  - Two streams shrank the margin from 3.00 to 1.25 ms in 70 seconds. From there 145 to 288 of
+    a window's 600 frames came over a period and a half after the last, with `0 missed` in
+    `present[10s]`: the vblank wait read 1.0 ms p50 and 15.5 ms p95. A wait under a
+    millisecond counted as a vblank that fell before it, so that frame took its picture at
+    once and the next waited a whole refresh. End to end ran 6 to 11 ms longer. The waiting
+    picture kept the pictures shown at 593 to 600. The wait now counts from 0.2 ms.
