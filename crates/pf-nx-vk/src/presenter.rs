@@ -637,7 +637,7 @@ impl Display for Presenter {
                 None => Instant::now() + period,
             };
             latches = Some(latch);
-            if let Some(picture) = self.slot.take(latch) {
+            if let Some(picture) = self.slot.take(latch, period) {
                 if let Some(turn) = picture.turn {
                     self.dev.vkd.queue_lock.begin_present_turn(turn);
                 }

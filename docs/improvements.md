@@ -366,6 +366,13 @@ the tester's host.
   - Lowest latency starts at half a second. A backlog back within half a second of a skip
     doubles the wait, up to that minute; one back later puts it at half a second again.
   - `slot[10s]` ends with `a waiting picture skipped after N takes`.
+- **A picture of a stream slower than the panel waits a refresh for its place.** A 30 fps game
+  leaves no picture waiting behind another, so a late one had nothing to fall back on and the
+  next was shown a refresh after it (NOTES, 2026-12-09, the second OLED run). A lone picture
+  that would go on glass a refresh sooner than its capture stamp has it now waits one take, and
+  that wait ends by the same count as a waiting picture's: under Lowest latency one goes out a
+  refresh early, nothing is skipped. A 60 fps stream never meets the rule. `slot[10s]` counts
+  the waits as `N for a place`.
 - **`present[10s]` gives `arrivals at … ms in a … ms band` under both intents.** The OLED run
   was under Smoothness and had none.
 - **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
@@ -381,6 +388,7 @@ the tester's host.
 | `slot[10s]`: `caught up`, `left behind` | `caught up` 0 or 1 in most windows; `left behind 2+` 0 outside a stall |
 | Smoothness, `slot[10s]`: `taken`, `caught up` | `taken` as many as the frames of `present[10s]` and `caught up` 0, whatever `left behind 1` reads |
 | Lowest latency, `slot[10s]`: `skipped after N takes` | 30 while `caught up` stays low; a larger N where `left behind 1` is most of the window |
+| A 30 fps game, `slot[10s]`: `for a place`; `stats:` end to end | `for a place` above 0 after a late picture, and p95 within a few ms of p50 in most windows, where the second OLED run had it a refresh or two above |
 | end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
 | the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
 | `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
