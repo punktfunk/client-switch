@@ -27,7 +27,8 @@ fn cache_dir(host: &str, port: u16) -> PathBuf {
     cache_root().join(host_key(host, port))
 }
 
-/// Drops every cache directory that isn't one of `known`'s (best-effort).
+/// Drops every cache directory that isn't one of `known`'s (best-effort). A host's other
+/// addresses (`prev_addrs`) keep theirs: it moves between them with the network it is reached on.
 ///
 /// The one expression of "a host's art outlives the host exactly as long as the host does".
 /// Stated against the whole host list rather than against a single removal, so every way a host
@@ -38,7 +39,14 @@ fn cache_dir(host: &str, port: u16) -> PathBuf {
 /// The filesystem work runs on its own thread: the caller is the menu's bring-up or a keypress
 /// (`console::model::Service`), and unlinking a stale host's quota is up to ~190 files.
 pub fn reconcile_host_caches(known: &[crate::core::model::KnownHost]) {
-    let keep: HashSet<String> = known.iter().map(|h| host_key(&h.addr, h.port)).collect();
+    let keep: HashSet<String> = known
+        .iter()
+        .flat_map(|h| {
+            std::iter::once(&h.addr)
+                .chain(&h.prev_addrs)
+                .map(|a| host_key(a, h.port))
+        })
+        .collect();
     std::thread::Builder::new()
         .name("pf-art-gc".into())
         .spawn(move || {
