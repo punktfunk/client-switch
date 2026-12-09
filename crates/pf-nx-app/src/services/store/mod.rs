@@ -34,12 +34,14 @@ fn path() -> PathBuf {
 static UNREADABLE: AtomicBool = AtomicBool::new(false);
 
 /// Loads the whole persisted document. Absent, unreadable and unparseable all answer with
-/// defaults: a bad file must not take the app down.
+/// defaults: a bad file must not take the app down. A host saved once per address folds into
+/// one record ([`Persisted::fold_twin_hosts`]); the version stamp saves that on a new build's
+/// first run.
 pub fn load() -> Persisted {
     let (state, readable) = read(&path());
     UNREADABLE.store(!readable, Ordering::Relaxed);
-    // No migration: a document that doesn't deserialize answers with defaults.
     let mut state = state.unwrap_or_default();
+    state.fold_twin_hosts();
     stamp_version(&mut state);
     // A document written by another client can hold picks this console cannot present.
     state.settings.clamp_to_caps();
