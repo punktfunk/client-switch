@@ -358,6 +358,10 @@ the tester's host.
   column, whose neighbour had weight zero and was fetched all the same: four fetches a pixel in
   the mean where there were five. The scaled path is unchanged.
 - **The stream's 10 s summary reads the clocks once**, not twice.
+- **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
+  so far is from one Erista. A panel further off the host's frame clock crosses the take more
+  often. The model loses the same share of pictures there, in bursts seconds apart where the
+  Erista had minutes.
 
 **The test.** Handheld, Lowest latency, no marker, stock clocks, fifteen minutes of one game.
 
@@ -370,6 +374,7 @@ the tester's host.
 | `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
 | Docked: `nvdec[10s]` `the top clock asked again N times max … ms` | about 30 asks a window; the longest says what each 20th picture waited before |
 | The eye, handheld and docked with black bars (a 4:3 game) | the picture's colours as before; the bars black |
+| `present[10s]` `refresh measured … Hz`, handheld and docked | the panel's own rate. Beside `arrivals at … ms` it says how fast the arrivals walk through the refresh: 0.06 Hz off the stream's 60 is one cycle every 17 s |
 
 ### What a datagram costs: the instruments
 

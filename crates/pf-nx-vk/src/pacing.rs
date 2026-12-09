@@ -19,7 +19,8 @@
 //! with one queued each repeat a refresh.
 //!
 //! `present[10s]` logs the waits, acquires and presents, the frames found queued, where the
-//! picture was taken, the margin, the arrivals, and the quick acquires after a stall.
+//! picture was taken, the margin, the arrivals, the quick acquires after a stall, and the
+//! refresh rate the vblanks met came at.
 
 use std::time::{Duration, Instant};
 
@@ -186,6 +187,30 @@ struct Window {
     /// Of `missed`, the presents that returned past their vblank.
     past: u32,
     stalled: u32,
+    /// The first and the last vblank met, and the refreshes between them.
+    vblanks: Option<(Instant, Instant, u32)>,
+}
+
+impl Window {
+    /// Notes a vblank met at `at`. The nominal `period` only counts the refreshes since the
+    /// last one met, so a panel off its nominal rate still counts right.
+    fn note_vblank(&mut self, at: Instant, period: Duration) {
+        self.vblanks = Some(match self.vblanks {
+            Some((first, last, n)) => {
+                let p = period.as_nanos().max(1);
+                let steps = ((at - last).as_nanos() + p / 2) / p;
+                (first, at, n + u32::try_from(steps).unwrap_or(0))
+            }
+            None => (at, at, 0),
+        });
+    }
+
+    /// The refresh rate the vblanks met came at, in Hz. Only the two end wakes add error:
+    /// 0.5 ms between them over a 10 s window is 0.003 Hz.
+    fn measured_hz(&self) -> Option<f64> {
+        let (first, last, n) = self.vblanks.filter(|v| v.2 > 0)?;
+        Some(f64::from(n) / (last - first).as_secs_f64())
+    }
 }
 
 impl Pace {
@@ -318,7 +343,11 @@ impl Pace {
             return None;
         }
         self.quiet = 0;
-        (woke - start >= QUICK).then_some(woke)
+        let met = (woke - start >= QUICK).then_some(woke);
+        if let Some(at) = met {
+            self.window.note_vblank(at, period);
+        }
+        met
     }
 
     /// Notes an acquire that blocked for `blocked`, `since_present` after the last present. Paced
@@ -495,12 +524,16 @@ impl Pace {
             .summary()
             .filter(|_| vblank)
             .map_or_else(String::new, |s| format!("; {s}"));
+        let measured = self
+            .window
+            .measured_hz()
+            .map_or_else(String::new, |hz| format!("; refresh measured {hz:.3} Hz"));
         let w = &mut self.window;
         let b = w.bursts;
         let line = format!(
             "present[{}s]: {} frames {mode}; vblank wait {}, {} timed out; acquire {}, {} under 1 ms; present {}; \
              {} found a frame queued, {} drained; picture taken {} after the vblank; quick acquires after a stall \
-             0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}",
+             0:{} 1:{} 2:{} 3:{} {}+:{}{margin}{arrivals}{measured}",
             WINDOW.as_secs(),
             w.frames,
             spread(&mut w.wait),
@@ -587,6 +620,18 @@ mod tests {
 
     /// The GPU's room leaves the slowest of the last readings plus the margin, and is none until
     /// the readings fill or with no room left. Forgetting the readings keeps the margin.
+    #[test]
+    fn the_measured_refresh_is_the_panels_not_the_nominal() {
+        let (nominal, real) = (Duration::from_nanos(16_666_667), Duration::from_nanos(16_683_350));
+        let (start, mut w) = (Instant::now(), Window::default());
+        // 600 refreshes at 59.94 Hz, every seventh vblank not met.
+        for i in (0..=600).filter(|i| i % 7 != 3) {
+            w.note_vblank(start + real * i, nominal);
+        }
+        let hz = w.measured_hz().expect("vblanks met");
+        assert!((hz - 59.94).abs() < 0.001, "{hz}");
+    }
+
     #[test]
     fn room_leaves_the_slowest_frame_and_the_margin() {
         let mut pace = Pace::new(None, None);
