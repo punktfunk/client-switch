@@ -297,6 +297,7 @@ impl Lane {
         let started = Instant::now();
         let shown = self.out.commit(meta, due)?;
         let upload = started.elapsed();
+        self.timing.note_clock_ask(self.decoder.hold_clock());
         self.timing
             .note(&self.decoder.stats(), wait, upload, self.out.copy_gpu_us(), shown);
         Ok(true)
@@ -327,6 +328,7 @@ impl Lane {
             tracing::warn!("in place: back to the VIC: {e:#}");
             self.route = Route::Vic;
         }
+        self.timing.note_clock_ask(self.decoder.hold_clock());
         self.timing
             .note(&self.decoder.stats(), Duration::ZERO, upload, None, published.is_ok());
         Ok(true)
@@ -420,6 +422,9 @@ struct Timing {
     route: Option<av::Route>,
     /// NVDEC's clock after the last picture, kHz.
     nvdec_khz: u32,
+    /// Times the lane asked NVDEC's top clock again, and the longest ask, µs.
+    clock_asks: u32,
+    clock_ask_max_us: u32,
     /// Pictures whose host PTS found no due time: they are shown at once, whatever the budget.
     undue: u32,
     /// The due time less the moment the picture came out of the decoder, µs, over the pictures
@@ -449,11 +454,19 @@ impl Timing {
             in_flight_max: 0,
             route: None,
             nvdec_khz: 0,
+            clock_asks: 0,
+            clock_ask_max_us: 0,
             undue: 0,
             slack_us: 0,
             slack_min_us: i64::MAX,
             slack_max_us: i64::MIN,
         }
+    }
+
+    /// An ask for NVDEC's top clock that took `us`; 0 is no ask.
+    fn note_clock_ask(&mut self, us: u32) {
+        self.clock_asks += u32::from(us > 0);
+        self.clock_ask_max_us = self.clock_ask_max_us.max(us);
     }
 
     /// Whether the picture out now kept its due time, and how far ahead of it.
@@ -530,7 +543,7 @@ impl Timing {
             .checked_div(u64::from(self.gpu_copies))
             .map_or_else(|| "-".to_string(), |us| format!("{:.2}", us as f64 / 1000.0));
         tracing::info!(
-            "nvdec[{}s]: {} pictures ({} dropped, {} decoded in all); staging wait mean {:.1}ms max {:.1}ms; decode mean {:.1}ms max {:.1}ms at {:.1}MHz; transfer mean {:.1}ms max {:.1}ms; copy mean {:.1}ms max {:.1}ms; upload mean {:.2}ms; gpu copy mean {gpu_copy}ms; in flight max {}; route {}; {}",
+            "nvdec[{}s]: {} pictures ({} dropped, {} decoded in all); staging wait mean {:.1}ms max {:.1}ms; decode mean {:.1}ms max {:.1}ms at {:.1}MHz, the top clock asked again {} times max {:.1}ms; transfer mean {:.1}ms max {:.1}ms; copy mean {:.1}ms max {:.1}ms; upload mean {:.2}ms; gpu copy mean {gpu_copy}ms; in flight max {}; route {}; {}",
             TIMING_WINDOW.as_secs(),
             self.pictures,
             self.dropped,
@@ -540,6 +553,8 @@ impl Timing {
             ms(self.decode_us / n),
             ms(u64::from(self.decode_max_us)),
             f64::from(self.nvdec_khz) / 1000.0,
+            self.clock_asks,
+            ms(u64::from(self.clock_ask_max_us)),
             ms(self.transfer_us / n),
             ms(u64::from(self.transfer_max_us)),
             ms(self.copy_us / n),

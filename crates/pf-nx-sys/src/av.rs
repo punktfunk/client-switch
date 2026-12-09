@@ -135,7 +135,7 @@ pub struct Stats {
     /// Why transfers stopped going straight into the caller's planes, an `AVERROR`; 0 while
     /// they do.
     pub direct_err: i32,
-    /// NVDEC's clock after the last picture, kHz; 0 off the console.
+    /// NVDEC's clock at the last [`Decoder::hold_clock`], kHz; 0 off the console.
     pub nvdec_khz: u32,
 }
 
@@ -235,6 +235,7 @@ mod ffi {
             out: *mut *mut PfAvDecoder,
         ) -> c_int;
         pub fn pf_av_set_top_clock(d: *mut PfAvDecoder, on: c_int);
+        pub fn pf_av_hold_clock(d: *mut PfAvDecoder) -> u32;
         pub fn pf_av_send(d: *mut PfAvDecoder, data: *const u8, len: c_int, pts: u64) -> c_int;
         pub fn pf_av_receive(
             d: *mut PfAvDecoder,
@@ -400,11 +401,19 @@ impl Decoder {
         unsafe { ffi::pf_av_flush(self.raw.as_ptr()) };
     }
 
-    /// Holds NVDEC at its fastest clock from the next picture, where nvtegra would scale it
-    /// down to just keep pace; off hands it back to that scaling.
+    /// Holds NVDEC at its fastest clock from the next [`Self::hold_clock`], where nvtegra
+    /// would scale it down to just keep pace; off hands it back to that scaling.
     pub fn set_top_clock(&mut self, on: bool) {
         // SAFETY: a live decoder.
         unsafe { ffi::pf_av_set_top_clock(self.raw.as_ptr(), i32::from(on)) };
+    }
+
+    /// Asks the top clock again where nvtegra scaled it down since the last call, and reads the
+    /// clock for [`Stats::nvdec_khz`]. The ask blocks until the clock is set: call it once the
+    /// picture is handed on. The microseconds an ask took; 0 when none was made.
+    pub fn hold_clock(&mut self) -> u32 {
+        // SAFETY: a live decoder.
+        unsafe { ffi::pf_av_hold_clock(self.raw.as_ptr()) }
     }
 
     pub fn stats(&self) -> Stats {
@@ -457,6 +466,10 @@ impl Decoder {
     }
 
     pub fn set_top_clock(&mut self, _on: bool) {
+        match self.never {}
+    }
+
+    pub fn hold_clock(&mut self) -> u32 {
         match self.never {}
     }
 
