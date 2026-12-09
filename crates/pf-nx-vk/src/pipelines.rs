@@ -28,6 +28,9 @@ pub struct Pipelines {
     pub pass_out: vk::RenderPass,
     /// Final layout `TRANSFER_SRC`, for read-back. Compatible with `pass_out`.
     pub pass_read: vk::RenderPass,
+    /// `pass_out` without the clear, for a frame whose picture covers the whole image.
+    /// Compatible with `pass_out`.
+    pub pass_cover: vk::RenderPass,
     pub sampler: vk::Sampler,
     pub planar: Pipe,
     pub two_plane: Pipe,
@@ -40,8 +43,10 @@ impl Pipelines {
     /// The pipelines for an SDR `format` output whose finished frames end in `out_layout`.
     pub fn new(dev: &GpuDevice, format: vk::Format, out_layout: vk::ImageLayout) -> Result<Self> {
         let sampler = crate::util::sampler(dev)?;
-        let pass_out = render_pass(dev, format, out_layout)?;
-        let pass_read = render_pass(dev, format, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)?;
+        let clear = vk::AttachmentLoadOp::CLEAR;
+        let pass_out = render_pass(dev, format, out_layout, clear)?;
+        let pass_read = render_pass(dev, format, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, clear)?;
+        let pass_cover = render_pass(dev, format, out_layout, vk::AttachmentLoadOp::DONT_CARE)?;
         let image = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
         Ok(Self {
             planar: pipe(
@@ -68,6 +73,7 @@ impl Pipelines {
             overlay: pipe(dev, pass_out, sampler, 1, image, 0, spv::OVERLAY_FRAG, true)?,
             pass_out,
             pass_read,
+            pass_cover,
             sampler,
         })
     }
@@ -84,18 +90,24 @@ impl Pipelines {
             }
             dev.device.destroy_render_pass(self.pass_out, None);
             dev.device.destroy_render_pass(self.pass_read, None);
+            dev.device.destroy_render_pass(self.pass_cover, None);
             dev.device.destroy_sampler(self.sampler, None);
         }
     }
 }
 
-/// One subpass: clear (the letterbox bars and the black behind the menu), draw, leave the image
-/// in `final_layout`.
-fn render_pass(dev: &GpuDevice, format: vk::Format, final_layout: vk::ImageLayout) -> Result<vk::RenderPass> {
+/// One subpass: `load` the image (a clear gives the letterbox bars and the black behind the
+/// menu), draw, leave the image in `final_layout`.
+fn render_pass(
+    dev: &GpuDevice,
+    format: vk::Format,
+    final_layout: vk::ImageLayout,
+    load: vk::AttachmentLoadOp,
+) -> Result<vk::RenderPass> {
     let attachment = [vk::AttachmentDescription::default()
         .format(format)
         .samples(vk::SampleCountFlags::TYPE_1)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .load_op(load)
         .store_op(vk::AttachmentStoreOp::STORE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
         .final_layout(final_layout)];

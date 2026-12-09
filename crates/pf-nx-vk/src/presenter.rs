@@ -333,6 +333,20 @@ impl Presenter {
         }
     }
 
+    /// Whether the stream's picture fills the output, to within a quarter pixel: every pixel
+    /// centre is drawn, so a clear before it would show nowhere.
+    fn covered(&self) -> bool {
+        let e = self.output.extent;
+        self.stream.zip(self.current.as_deref()).is_some_and(|(fit, p)| {
+            let v = Self::fitted(fit, p.width, p.height, e);
+            let edge = 0.25;
+            v.x <= edge
+                && v.y <= edge
+                && v.x + v.width >= e.width as f32 - edge
+                && v.y + v.height >= e.height as f32 - edge
+        })
+    }
+
     /// Records the composition into `fb`: clear, picture, and the UI layer while it is on. A
     /// picture in place is preceded by a barrier: NVDEC wrote it outside Vulkan, and one the size
     /// of the output has its luma read unfiltered, one texel a pixel.
@@ -663,7 +677,13 @@ impl Display for Presenter {
             if self.ui_on {
                 self.ui.finish(&self.dev, cmd, f);
             }
-            self.compose(cmd, self.pipes.pass_out, self.framebuffers[index as usize], sets);
+            // A picture that fills the output is drawn over every pixel: the clear is skipped.
+            let pass = if self.covered() {
+                self.pipes.pass_cover
+            } else {
+                self.pipes.pass_out
+            };
+            self.compose(cmd, pass, self.framebuffers[index as usize], sets);
             if let Some(t) = &self.timer {
                 t.end(&self.dev, cmd, f);
             }
