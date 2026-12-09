@@ -297,6 +297,8 @@ record their clocks; the numbers below are under that profile unless an item say
     60 unseen a window, end to end 34.8 ms p50 and 39.5 p95.
   - With the title no longer asking for a 320 Mb/s burst, every session opened at 8.3 Mb/s and
     climbed; the ramps proved 52 to 77 Mb/s.
+  - The graphics driver service took 120 GPU requests a second, 59 to NVDEC and 419 event
+    waits, 0.5%, 3.0% and 1.7% of the window.
 - The three rounds' logs read for pictures never shown (2026-12-09; the logs are on PR 38).
   Under Lowest latency 20,625 of 257,785 decoded pictures were replaced unseen, 8.0%: 1.9% to
   13.9% by session. A window lost 2 to 8 of 600 while the arrivals' band centre sat 5 ms or
@@ -305,5 +307,17 @@ record their clocks; the numbers below are under that profile unless an item say
   Smoothness session lost 1.1%. A due time held 35 of its 17,291 takes: a picture left the
   decoder 0.6 ms before its due time in the median window, so its slot did little but show
   pictures in order with one waiting.
-  - The graphics driver service took 120 GPU requests a second, 59 to NVDEC and 419 event
-    waits, 0.5%, 3.0% and 1.7% of the window.
+- The first run on an OLED console (2026-12-09; Mariko OLED, firmware 23.0.1, handheld at stock
+  clocks, a Windows host, Smoothness at one frame; a reporter's two logs of PR 51's build at
+  `e099010`).
+  - The panel ran at 60.000 Hz, 59.999 in one window. NVDEC decoded 720p in 2.4 ms and 1080p in
+    4.6 ms at 460.8 MHz. Composition took 4.7 to 5.1 ms at 720p and 6.3 ms for 1080p scaled to the
+    panel, at GPU 307.2 MHz.
+  - No due time held a picture in any window: a 720p picture left the decoder within 0.5 ms of
+    its due time in the mean. Smoothness ran as pictures in order with one waiting.
+  - At 720p three windows had no skip and no repeat while 44% to 70% of the takes left
+    a picture waiting. The next 110 seconds had 66 skips and 63 repeats, 3 to 9 skips a
+    window, with up to 85% of the takes leaving one: a picture stood 30 takes, was skipped,
+    and the next late arrival repeated a refresh.
+  - A model of those arrivals gives 30 skips and repeats a minute with a skip after 30 takes
+    and 0.1 with one after 3,600, both about 25 ms from arrival to the glass.

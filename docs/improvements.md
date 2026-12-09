@@ -358,6 +358,14 @@ the tester's host.
   column, whose neighbour had weight zero and was fetched all the same: four fetches a pixel in
   the mean where there were five. The scaled path is unchanged.
 - **The stream's 10 s summary reads the clocks once**, not twice.
+- **A waiting picture is skipped only once no late arrival has needed it for a while.** The
+  first run on an OLED console (NOTES, 2026-12-09) had the picture skipped every half second
+  while most arrivals beat the take: each skip took away what the next late arrival would have
+  been shown, so a refresh repeated, and half a second later the slot skipped again.
+  - Smoothness lets it stand a minute (`STANDING_MAX`).
+  - Lowest latency starts at half a second. A backlog back within half a second of a skip
+    doubles the wait, up to that minute; one back later puts it at half a second again.
+  - `slot[10s]` ends with `a waiting picture skipped after N takes`.
 - **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
   so far is from one Erista. A panel further off the host's frame clock crosses the take more
   often. The model loses the same share of pictures there, in bursts seconds apart where the
@@ -369,6 +377,8 @@ the tester's host.
 | --- | --- |
 | `stats:` `N unseen (N replaced, …)` per window, beside `arrivals at … ms` and `picture taken` in `present[10s]` | a few unseen a window at most while the arrivals cross the take, where the earlier logs have 50 to 190 |
 | `slot[10s]`: `caught up`, `left behind` | `caught up` 0 or 1 in most windows; `left behind 2+` 0 outside a stall |
+| Smoothness, `slot[10s]`: `taken`, `caught up` | `taken` as many as the frames of `present[10s]` and `caught up` 0, whatever `left behind 1` reads |
+| Lowest latency, `slot[10s]`: `skipped after N takes` | 30 while `caught up` stays low; a larger N where `left behind 1` is most of the window |
 | end to end in `stats:` | within a few ms of an earlier session at the same clocks and rate |
 | the eye, on a slow pan | no stretch of judder that comes and goes over minutes |
 | `compose on the gpu` in `stats:` and `GPU room` in `present[10s]`, handheld at 720p | composition shorter than the 5.2 ms of the earlier logs at 307 MHz, the room wider by as much |
