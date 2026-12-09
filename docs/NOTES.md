@@ -352,3 +352,15 @@ record their clocks; the numbers below are under that profile unless an item say
     millisecond counted as a vblank that fell before it, so that frame took its picture at
     once and the next waited a whole refresh. End to end ran 6 to 11 ms longer. The waiting
     picture kept the pictures shown at 593 to 600. The wait now counts from 0.2 ms.
+- The same console on the build at `378092e`, a 30 fps game on the LAN (2026-12-09; one log of
+  four and a half minutes, 720p at 60, Smoothness at one frame).
+  - Past the first three windows, 295 to 301 pictures were shown to each 600 refreshes, with
+    none unseen in 21 of 22 windows. End to end at p95 sat within 1.2 ms of p50 in 20 of them:
+    25 to 31 ms.
+  - For two minutes 260 to 295 of a window's 300 pictures waited a take for their place, and
+    end to end read 28 to 30 ms. In the last window 30 waited and it read 15.6 ms. The
+    arrivals sat 2 to 3 ms ahead of the take in both.
+  - The margin shrank to its 1.00 ms floor with the vblank wait at 1.3 ms. One wait began past
+    its vblank there, the margin went to 1.25 ms and stayed, and no other frame of the session
+    missed a vblank after the first window.
+  - Composition took 0.76 ms.
