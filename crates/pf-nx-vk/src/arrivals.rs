@@ -1,4 +1,4 @@
-//! Where in the refresh the latency intent's pictures arrive, for `present[10s]`.
+//! Where in the refresh the pictures arrive, for `present[10s]`.
 //!
 //! A picture that lands just after the take waits a whole refresh, and the one after it lands
 //! before the next take: the slot then holds two and shows them a refresh apart. The host's frame

@@ -100,7 +100,7 @@ pub(crate) struct Pace {
     this: Option<Taken>,
     /// The last frame's, judged at this frame's present.
     prev: Option<Taken>,
-    /// Where in the refresh the latency intent's pictures arrive, for the report.
+    /// Where in the refresh the pictures arrive, for the report.
     arrivals: Arrivals,
     window: Window,
 }
@@ -377,11 +377,8 @@ impl Pace {
     }
 
     /// The pictures that reached the slot since the last take, against the vblank at `vblank`.
-    /// `latency`: the slot runs the latency intent, whose arrivals the report reads.
-    pub fn arrived(&mut self, vblank: Instant, period: Duration, arrivals: &[Instant], latency: bool) {
-        if latency {
-            self.arrivals.note(vblank, period, arrivals);
-        }
+    pub fn arrived(&mut self, vblank: Instant, period: Duration, arrivals: &[Instant]) {
+        self.arrivals.note(vblank, period, arrivals);
     }
 
     /// Late pacing: sleeps after `vblank` until the GPU's room ends. Notes where in the refresh

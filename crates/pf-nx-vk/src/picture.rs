@@ -84,13 +84,10 @@ impl VideoSlot {
         q.push(due, Arc::new(picture));
     }
 
-    /// Moves into `out` when each picture since the last call reached the slot. `true` under the
-    /// latency intent.
-    pub fn drain_arrivals(&self, out: &mut Vec<Instant>) -> bool {
+    /// Moves into `out` when each picture since the last call reached the slot.
+    pub fn drain_arrivals(&self, out: &mut Vec<Instant>) {
         out.clear();
-        let mut q = self.lock();
-        out.append(&mut q.arrivals);
-        q.smoothing == 0
+        out.append(&mut self.lock().arrivals);
     }
 
     /// The picture for the vblank at `latch`, if a new one is due by then.

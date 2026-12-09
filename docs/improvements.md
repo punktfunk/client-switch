@@ -366,6 +366,8 @@ the tester's host.
   - Lowest latency starts at half a second. A backlog back within half a second of a skip
     doubles the wait, up to that minute; one back later puts it at half a second again.
   - `slot[10s]` ends with `a waiting picture skipped after N takes`.
+- **`present[10s]` gives `arrivals at … ms in a … ms band` under both intents.** The OLED run
+  was under Smoothness and had none.
 - **`present[10s]` ends with `refresh measured … Hz`**, from the vblanks the loop met. Every log
   so far is from one Erista. A panel further off the host's frame clock crosses the take more
   often. The model loses the same share of pictures there, in bursts seconds apart where the

@@ -629,8 +629,8 @@ impl Display for Presenter {
             // acquire that blocked, at the vblank a refresh from here.
             let latch = match vblank.filter(|_| quick) {
                 Some(at) => {
-                    let latency = self.slot.drain_arrivals(&mut self.arrivals);
-                    self.pace.arrived(at, period, &self.arrivals, latency);
+                    self.slot.drain_arrivals(&mut self.arrivals);
+                    self.pace.arrived(at, period, &self.arrivals);
                     self.pace.take(at, period);
                     at + period
                 }
