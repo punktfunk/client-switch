@@ -143,6 +143,35 @@ copy, and only a match moves the lane in place. A mismatch or a failed import ke
 wrote it` line, then `nvdec[10s]` with `route in place`, transfer and copy at 0, and the picture
 right. A file `vic-copia` in `/switch/punktfunk/` keeps the VIC route for the A/B.
 
+### The planes as textures: the console run
+
+**What.** The tiled pass works each texel's address out in the shader and filters by hand: 4.7
+to 5.2 ms a 720p picture at 307 MHz, most of a frame's GPU time (NOTES, 2026-12-09). The GPU's
+sampler reads NVDEC's layout itself once an image has NVDEC's block. NVK gives a 2D image blocks
+of 16 GOBs, and `VK_MESA_image_alignment_control` caps them at the two GOBs NVDEC writes. Each
+surface gets two such images over its memory, Y and `CbCr`, and the sampled pass
+(`shaders/nv12_sampled.frag`) reads each once a pixel through the linear sampler.
+
+The driver binds an image only in 64 KiB steps and not past its memory, and a surface is not a
+multiple of that. The Y image lies at the surface's start. The `CbCr` image ends with the
+surface and starts where that leaves it, some block rows above the plane (`in_place::tail`),
+over an import of its own.
+
+lavapipe lays an image out in rows, so only the console shows whether the driver's blocks are
+NVDEC's. The lane's first check therefore reads the surface through the images too, and
+pictures go out sampled only on a match. Otherwise the planes stay texel buffers.
+
+**Test first.** Handheld at 720p, stock clocks. The log has either `in place: the surface's
+images read back as the VIC wrote it … the sampler reads the planes`, or a `the planes stay
+texel buffers` line with the reason. On the first: `compose on the gpu` in `stats:` against the
+5.2 ms of the earlier logs, `GPU room` and `picture taken` in `present[10s]` later by the
+difference, and the picture right, handheld and docked at 1080p.
+
+**The first run** (NOTES, 2026-12-09; a Mariko OLED handheld at 720p, GPU 307.2 MHz). The images
+read back as the VIC wrote them in each of three streams, 0 of 512 atoms off. Composition took
+1.10 ms where the texel buffers took 4.73, and the take moved from about 9 ms after the vblank
+to 12.6 at the starting margin. Docked at 1080p is not run yet.
+
 ### NVDEC's top clock in handheld
 
 nvtegra rescales NVDEC every 20 pictures so that one takes about a frame interval

@@ -1,7 +1,8 @@
 //! The render passes and the pipelines a frame uses: planar CSC (`PyroWave`), two-plane CSC (the
-//! NV12 upload), tiled CSC (NV12 sampled in place) and the UI layer's premultiplied blit. All but
-//! the tiled one are the desktop presenter's committed SPIR-V (`pf_client_video::video_csc_spv`);
-//! the tiled one is this crate's (`shaders/nv12_tiled.frag`), with the same colour rows.
+//! NV12 upload), tiled and sampled CSC (NV12 in place) and the UI layer's premultiplied blit. The
+//! two in-place ones are this crate's (`shaders/nv12_tiled.frag`, `shaders/nv12_sampled.frag`),
+//! with the same colour rows; the rest are the desktop presenter's committed SPIR-V
+//! (`pf_client_video::video_csc_spv`).
 
 use anyhow::{anyhow, Result};
 use ash::vk;
@@ -15,7 +16,11 @@ pub const PUSH_BYTES: u32 = 16 * 4;
 /// output one texel a pixel.
 pub const TILED_PUSH_BYTES: u32 = PUSH_BYTES + 4 * 4;
 
+/// [`PUSH_BYTES`], the picture's size with its chroma's first row, and the two images' texel sizes.
+pub const SAMPLED_PUSH_BYTES: u32 = PUSH_BYTES + 8 * 4;
+
 const TILED_FRAG: &[u8] = include_bytes!("../shaders/nv12_tiled.frag.spv");
+const SAMPLED_FRAG: &[u8] = include_bytes!("../shaders/nv12_sampled.frag.spv");
 
 pub struct Pipe {
     pub set_layout: vk::DescriptorSetLayout,
@@ -36,6 +41,8 @@ pub struct Pipelines {
     pub two_plane: Pipe,
     /// Two uniform texel buffers over a decoder's block-linear surface.
     pub tiled: Pipe,
+    /// Two images over a decoder's surface. Its sets are `two_plane`'s, the layouts being alike.
+    pub sampled: Pipe,
     pub overlay: Pipe,
 }
 
@@ -70,6 +77,16 @@ impl Pipelines {
                 TILED_FRAG,
                 false,
             )?,
+            sampled: pipe(
+                dev,
+                pass_out,
+                sampler,
+                2,
+                image,
+                SAMPLED_PUSH_BYTES,
+                SAMPLED_FRAG,
+                false,
+            )?,
             overlay: pipe(dev, pass_out, sampler, 1, image, 0, spv::OVERLAY_FRAG, true)?,
             pass_out,
             pass_read,
@@ -83,7 +100,7 @@ impl Pipelines {
     pub unsafe fn destroy(&self, dev: &GpuDevice) {
         // SAFETY: the caller guarantees the device is idle; every handle is owned here.
         unsafe {
-            for p in [&self.planar, &self.two_plane, &self.tiled, &self.overlay] {
+            for p in [&self.planar, &self.two_plane, &self.tiled, &self.sampled, &self.overlay] {
                 dev.device.destroy_pipeline(p.pipeline, None);
                 dev.device.destroy_pipeline_layout(p.layout, None);
                 dev.device.destroy_descriptor_set_layout(p.set_layout, None);

@@ -375,7 +375,7 @@ impl Presenter {
         // SAFETY: forwarded from the caller; every handle is owned by this presenter or by the
         // picture it holds for the frame.
         unsafe {
-            if picture.is_some_and(|p| matches!(p.planes, Planes::Tiled { .. })) {
+            if picture.is_some_and(|p| matches!(p.planes, Planes::Tiled { .. } | Planes::Sampled { .. })) {
                 crate::util::memory_barrier(
                     &self.dev,
                     cmd,
@@ -397,27 +397,38 @@ impl Presenter {
             );
             dev.cmd_set_scissor(cmd, 0, &[full]);
             if let (Some(fit), Some(picture)) = (self.stream, picture) {
-                let (pipe, set, surface) = match &picture.planes {
+                // The pass, its set, and the words it takes after the colour rows.
+                let (pipe, set, extra, n) = match &picture.planes {
                     Planes::Three(v) => {
                         self.write_set(sets[0], v, picture.layout);
-                        (&self.pipes.planar, sets[0], None)
+                        (&self.pipes.planar, sets[0], [0; 8], 0)
                     }
                     Planes::Two(v) => {
                         self.write_set(sets[1], v, picture.layout);
-                        (&self.pipes.two_plane, sets[1], None)
+                        (&self.pipes.two_plane, sets[1], [0; 8], 0)
                     }
                     Planes::Tiled { views, pitch } => {
                         self.write_texel_set(sets[3], views);
                         let exact = (picture.width, picture.height) == (extent.width, extent.height);
-                        (
-                            &self.pipes.tiled,
-                            sets[3],
-                            Some([*pitch, picture.width, picture.height, u32::from(exact)]),
-                        )
+                        let surface = [*pitch, picture.width, picture.height, u32::from(exact), 0, 0, 0, 0];
+                        (&self.pipes.tiled, sets[3], surface, 4)
+                    }
+                    Planes::Sampled {
+                        views,
+                        texel,
+                        chroma_row,
+                    } => {
+                        self.write_set(sets[1], views, picture.layout);
+                        let size = [picture.width as f32, picture.height as f32, *chroma_row as f32, 0.0];
+                        let mut words = [0; 8];
+                        for (w, f) in words.iter_mut().zip(size.iter().chain(texel)) {
+                            *w = f.to_bits();
+                        }
+                        (&self.pipes.sampled, sets[1], words, 8)
                     }
                 };
                 let rows = csc_rows(picture.color, picture.depth, picture.msb_packed);
-                let mut pc = [0u32; 20];
+                let mut pc = [0u32; 24];
                 for (w, r) in pc.iter_mut().zip(rows.as_flattened()) {
                     *w = r.to_bits();
                 }
@@ -426,12 +437,8 @@ impl Presenter {
                 pc[13] = TONEMAP_PEAK.to_bits();
                 pc[14] = picture.uv_scale[0].to_bits();
                 pc[15] = picture.uv_scale[1].to_bits();
-                let len = if let Some(surface) = surface {
-                    pc[16..].copy_from_slice(&surface);
-                    20
-                } else {
-                    16
-                };
+                pc[16..].copy_from_slice(&extra);
+                let len = 16 + n;
                 let words = pc.map(u32::to_ne_bytes);
                 dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
                 dev.cmd_set_viewport(cmd, 0, &[Self::fitted(fit, picture.width, picture.height, extent)]);
