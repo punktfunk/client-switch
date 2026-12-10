@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
+use pf_client_core::trust::{self, HostEdit, TypedAdd};
 use pf_console_ui::{
     ConsoleCmd, ConsoleHandles, HostAction, HostRow, LibraryGame, LibraryPhase, PairPhase, PairStatus, RequestKey,
     SpeedPhase, Stale, WakeStatus,
@@ -84,8 +85,9 @@ fn chip(p: &pf_client_core::presets::StreamPreset) -> pf_console_ui::PresetChip 
 struct SweepTarget {
     key: String,
     addr: String,
-    /// A paired host's other addresses (`prev_addrs`), asked in order when `addr` is silent.
-    prev_addrs: Vec<String>,
+    /// A paired host's other addresses, asked in order when `addr` is silent: the ones the
+    /// player gave it, each at its own port, then the ones it left, at the host's port.
+    others: Vec<(String, u16)>,
     port: u16,
     mgmt: u16,
     fingerprint: Option<[u8; 32]>,
@@ -101,7 +103,9 @@ struct Swept {
     online: bool,
     rights: Option<PowerRights>,
     /// The other address the host answered at as itself, its record's to move to.
-    moved_to: Option<String>,
+    moved_to: Option<(String, u16)>,
+    /// The certificate that answered for a card saved by address alone.
+    answered_as: Option<String>,
 }
 
 pub(crate) struct Service {
@@ -128,6 +132,9 @@ pub(crate) struct Service {
     pins_rx: Receiver<([u8; 32], PqPin)>,
     sweep: Option<Receiver<Swept>>,
     last_sweep: Option<Instant>,
+    /// Typed addresses and the certificate that answered at each, from [`Self::save_host`].
+    typed_tx: Sender<(HostEdit, Option<String>)>,
+    typed: Receiver<(HostEdit, Option<String>)>,
     /// When [`Self::tick`] last did its work — see [`SERVICE_EVERY`].
     last_tick: Option<Instant>,
     rows_revision: Option<u64>,
@@ -154,6 +161,7 @@ impl Service {
         store.with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
         let (screens_tx, screens_rx) = std::sync::mpsc::channel();
         let (pins_tx, pins_rx) = std::sync::mpsc::channel();
+        let (typed_tx, typed) = std::sync::mpsc::channel();
         Self {
             handles,
             store,
@@ -169,6 +177,8 @@ impl Service {
             pins_rx,
             sweep: None,
             last_sweep: None,
+            typed_tx,
+            typed,
             last_tick: None,
             rows_revision: None,
             rows_dirty: true,
@@ -210,6 +220,7 @@ impl Service {
             self.discovered.push(host);
         }
         self.drain_sweep();
+        self.drain_typed();
         self.drain_screens();
         self.drain_games();
         self.drain_art();
@@ -832,29 +843,49 @@ impl Service {
 
     // ---- the host list -----------------------------------------------------------------
 
+    /// Saves a typed address by the shared store's rule (`trust::KnownHosts::add_answering`),
+    /// once a worker has asked who answers there: [`Self::drain_typed`] takes the answer. The
+    /// handshake proves the answerer holds the certificate it shows, so a saved host that
+    /// answers gets the address on its card and pairs no second time.
     fn save_host(&mut self, name: String, addr: String, port: u16) {
-        let (addr, port) = typed(addr, port);
-        self.store.edit(|state| {
-            // Keyed by address, not fingerprint: a hand-typed host has none yet, so an
-            // fp-keyed upsert would collide every one of them onto the same record.
-            if let Some(h) = state.known_hosts.iter_mut().find(|h| h.addr == addr && h.port == port) {
-                if !name.is_empty() {
-                    h.name = name;
-                }
-            } else {
-                state.known_hosts.push(KnownHost {
-                    shared: pf_client_core::trust::KnownHost {
-                        name: if name.is_empty() { addr.clone() } else { name },
-                        addr,
-                        port,
-                        ..Default::default()
-                    },
-                    ..KnownHost::default()
+        let edit = HostEdit::typed(name, addr, port);
+        let tx = self.typed_tx.clone();
+        std::thread::Builder::new()
+            .name("pf-console-typed".into())
+            .spawn(move || {
+                let addr = edit.addr.as_deref().unwrap_or_default();
+                let port = edit.port.unwrap_or_default();
+                let who = NativeClient::probe_identity(addr, port, trust::ADD_PROBE_TIMEOUT);
+                let _ = tx.send((edit, who.map(|fp| trust::hex(&fp))));
+            })
+            .ok();
+    }
+
+    fn drain_typed(&mut self) {
+        let asked: Vec<_> = self.typed.try_iter().collect();
+        for (edit, who) in asked {
+            let mut joined = None;
+            self.store.edit(|state| {
+                let added = store::with_shared(&mut state.known_hosts, FRESH, |known| {
+                    known.add_answering(&edit, who.as_deref())
                 });
+                match added {
+                    Ok(TypedAdd::Joined { name, changed }) => {
+                        joined = Some(name);
+                        changed
+                    }
+                    Ok(TypedAdd::Saved(_)) => true,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "console: typed host not saved");
+                        false
+                    }
+                }
+            });
+            if let Some(name) = joined {
+                self.notice(pf_l10n::client::hosts_address_joined(&name));
             }
-            true
-        });
-        self.last_sweep = None;
+            self.last_sweep = None;
+        }
     }
 
     fn update_host(&mut self, key: &str, name: String, addr: String, port: u16) {
@@ -868,8 +899,12 @@ impl Service {
             // silently unpair a host somebody only renamed.
             let h = &mut state.known_hosts[i];
             h.name = if name.trim().is_empty() { addr.clone() } else { name };
-            h.addr = addr;
-            h.port = port;
+            // A person's edit: the new address is theirs, in place of the one edited.
+            h.apply_edit(&HostEdit {
+                addr: Some(addr),
+                port: Some(port),
+                ..Default::default()
+            });
             true
         });
         if edited {
@@ -965,8 +1000,9 @@ impl Service {
                     screens: h.is_paired() && self.screens_due(&key),
                     key,
                     addr: h.addr.clone(),
-                    prev_addrs: if h.is_paired() {
-                        h.prev_addrs.clone()
+                    others: if h.is_paired() {
+                        let given = h.added_addrs.iter().map(|a| (a.addr.clone(), a.port));
+                        given.chain(h.prev_addrs.iter().map(|a| (a.clone(), h.port))).collect()
                     } else {
                         Vec::new()
                     },
@@ -995,11 +1031,10 @@ impl Service {
             .name("pf-console-sweep".into())
             .spawn(move || {
                 for t in targets {
-                    let who =
-                        |addr: &str| punktfunk_core::client::NativeClient::probe_identity(addr, t.port, budget::PROBE);
-                    let at = answers_at(&t, who).map(str::to_string);
+                    let who = |addr: &str, port: u16| NativeClient::probe_identity(addr, port, budget::PROBE);
+                    let at = answers_at(&t, who).map(|(addr, port, fp)| (addr.to_string(), port, fp));
                     let online = at.is_some();
-                    let addr = at.as_deref().unwrap_or(&t.addr);
+                    let addr = at.as_ref().map_or(t.addr.as_str(), |(addr, _, _)| addr);
                     let (id, pin) = store::mgmt_certs(&identity, t.fingerprint, t.pq);
                     // Only a paired host that answered has anything to say about power, and
                     // only that pairing's own access mask decides it.
@@ -1012,7 +1047,11 @@ impl Service {
                     }
                     if tx
                         .send(Swept {
-                            moved_to: at.filter(|a| *a != t.addr),
+                            answered_as: (at.as_ref())
+                                .filter(|_| t.fingerprint.is_none())
+                                .map(|(_, _, fp)| trust::hex(fp)),
+                            moved_to: (at.map(|(addr, port, _)| (addr, port)))
+                                .filter(|(addr, port)| (addr.as_str(), *port) != (t.addr.as_str(), t.port)),
                             key: t.key,
                             online,
                             rights,
@@ -1029,11 +1068,15 @@ impl Service {
     fn drain_sweep(&mut self) {
         let Some(rx) = &self.sweep else { return };
         let mut done = false;
+        let mut folded = false;
         loop {
             match rx.try_recv() {
                 Ok(s) => {
-                    if let Some(addr) = &s.moved_to {
-                        self.move_host(&s.key, addr);
+                    if let Some((addr, port)) = &s.moved_to {
+                        self.move_host(&s.key, addr, *port);
+                    }
+                    if let Some(who) = &s.answered_as {
+                        folded |= self.fold_typed(&s.key, who);
                     }
                     // A sweep repeats what is already shown far more often than it changes it.
                     let was_online = self.reachable.insert(s.key.clone(), s.online);
@@ -1053,21 +1096,45 @@ impl Service {
         if done {
             self.sweep = None;
         }
+        if folded {
+            // A card went: the pips are for the list as it was.
+            self.last_sweep = None;
+            self.rows_dirty = true;
+        }
     }
 
-    /// Moves the saved host `key` names to `addr`, where the sweep found it answering as itself.
-    /// The address it leaves joins `prev_addrs`, and a selection on it follows.
-    fn move_host(&self, key: &str, addr: &str) {
+    /// The card `key` names, saved by address alone, answered the sweep as the certificate
+    /// `who`. When a saved host holds that pin the card is that host's: it folds into the
+    /// host's record (`trust::KnownHosts::fold_answered`), which moves there when it answered
+    /// nowhere else. `true` when the card went.
+    fn fold_typed(&self, key: &str, who: &str) -> bool {
+        self.store.edit(|state| {
+            let Some(i) = shared::find_known(&state.known_hosts, key) else {
+                return false;
+            };
+            let (addr, port) = (state.known_hosts[i].addr.clone(), state.known_hosts[i].port);
+            let up = |h: &KnownHost| self.reachable.get(&shared::known_host_key(h)) == Some(&true);
+            let its = |h: &&KnownHost| trust::same_pin(&h.fp_hex, who) == Some(true);
+            let elsewhere = state.known_hosts.iter().filter(its).any(up);
+            store::with_shared(&mut state.known_hosts, FRESH, |known| {
+                known.fold_answered(who, &addr, port, !elsewhere).0
+            })
+        })
+    }
+
+    /// Moves the saved host `key` names to `addr:port`, where the sweep found it answering as
+    /// itself. The address it leaves joins `prev_addrs`, and a selection on it follows.
+    fn move_host(&self, key: &str, addr: &str, port: u16) {
         let moved = self.store.edit(|state| {
             let Some(i) = shared::find_known(&state.known_hosts, key) else {
                 return false;
             };
             let h = &mut state.known_hosts[i];
-            let (left, port) = (h.addr.clone(), h.port);
+            let left = (h.addr.clone(), h.port);
             if !h.move_to(addr, port) {
                 return false;
             }
-            if state.selected_host == Some((left, port)) {
+            if state.selected_host == Some(left) {
                 state.selected_host = Some((addr.to_string(), port));
             }
             true
@@ -1285,14 +1352,17 @@ impl Service {
 /// A function rather than the comparison written out at each of its three call sites: the two
 /// types carry the address under different names (`KnownHost::host`, `DiscoveredHost::addr`),
 /// and inline that mismatch reads as a copy-paste slip to a human and to clippy alike.
-/// Where a swept host answers: its address, else the first of its other addresses that does.
-/// `who` names the certificate answering at an address. A pinned host counts only where its own
-/// answers: a stranger can hold an old lease.
-fn answers_at(t: &SweepTarget, who: impl Fn(&str) -> Option<[u8; 32]>) -> Option<&str> {
-    std::iter::once(&t.addr)
-        .chain(&t.prev_addrs)
-        .find(|a| who(a).is_some_and(|fp| t.fingerprint.is_none_or(|want| fp == want)))
-        .map(String::as_str)
+/// Where a swept host answers, and as which certificate: its address, else the first of its
+/// other addresses that does. `who` names the certificate answering at an address. A pinned
+/// host counts only where its own answers: a stranger can hold an old lease.
+fn answers_at(t: &SweepTarget, who: impl Fn(&str, u16) -> Option<[u8; 32]>) -> Option<(&str, u16, [u8; 32])> {
+    let others = t.others.iter().map(|(addr, port)| (addr.as_str(), *port));
+    std::iter::once((t.addr.as_str(), t.port))
+        .chain(others)
+        .find_map(|(addr, port)| {
+            let fp = who(addr, port).filter(|fp| t.fingerprint.is_none_or(|want| *fp == want))?;
+            Some((addr, port, fp))
+        })
 }
 
 fn same_host(h: &KnownHost, d: &DiscoveredHost) -> bool {
@@ -1565,6 +1635,9 @@ fn typed(addr: String, port: u16) -> (String, u16) {
     (edit.addr.unwrap_or_default(), edit.port.unwrap_or(port))
 }
 
+/// What a record the shared store makes starts with of this console's own: the defaults.
+const FRESH: (bool, ExitAction) = (false, ExitAction::None);
+
 #[cfg(test)]
 mod tests {
     /// `base_url` brackets a bare IPv6 itself, and a pasted port is the one to dial.
@@ -1583,24 +1656,28 @@ mod tests {
         let target = |fingerprint| super::SweepTarget {
             key: String::new(),
             addr: "192.168.1.2".into(),
-            prev_addrs: vec!["10.0.0.9".into(), "100.64.0.2".into()],
+            others: vec![("10.0.0.9".into(), 9777), ("100.64.0.2".into(), 9800)],
             port: 9777,
             mgmt: 47_990,
             fingerprint,
             pq: None,
             screens: false,
         };
-        let away = |addr: &str| match addr {
-            "10.0.0.9" => Some([0x11; 32]),
-            "100.64.0.2" => Some([0x5a; 32]),
+        let away = |addr: &str, port: u16| match (addr, port) {
+            ("10.0.0.9", 9777) => Some([0x11; 32]),
+            ("100.64.0.2", 9800) => Some([0x5a; 32]),
             _ => None,
         };
-        assert_eq!(super::answers_at(&target(Some([0x5a; 32])), away), Some("100.64.0.2"));
+        let at = |t: &super::SweepTarget, who: fn(&str, u16) -> Option<[u8; 32]>| {
+            super::answers_at(t, who).map(|(addr, port, _)| (addr.to_string(), port))
+        };
+        // The address the player gave is asked at its own port.
+        assert_eq!(at(&target(Some([0x5a; 32])), away), Some(("100.64.0.2".into(), 9800)));
         assert_eq!(
-            super::answers_at(&target(Some([0x5a; 32])), |_| Some([0x5a; 32])),
-            Some("192.168.1.2")
+            at(&target(Some([0x5a; 32])), |_, _| Some([0x5a; 32])),
+            Some(("192.168.1.2".into(), 9777))
         );
-        assert_eq!(super::answers_at(&target(Some([0x22; 32])), away), None);
-        assert_eq!(super::answers_at(&target(None), away), Some("10.0.0.9"));
+        assert_eq!(at(&target(Some([0x22; 32])), away), None);
+        assert_eq!(at(&target(None), away), Some(("10.0.0.9".into(), 9777)));
     }
 }

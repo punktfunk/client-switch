@@ -159,6 +159,7 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Opti
     new.pinned_presets.clone_from(&existing.pinned_presets);
     new.game_presets.clone_from(&existing.game_presets);
     new.prev_addrs.clone_from(&existing.prev_addrs);
+    new.added_addrs.clone_from(&existing.added_addrs);
     new.wol_auto = existing.wol_auto;
     new.exit_action = existing.exit_action;
     *existing = new;
@@ -167,6 +168,41 @@ pub fn upsert_known_host(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Opti
         hosts.retain(|h| h.is_paired() || (h.addr.as_str(), h.port) != (addr.as_str(), port));
     }
     None
+}
+
+/// Runs `f` on the shared records of `hosts`, the list every punktfunk client stores, and
+/// wraps what `f` leaves. `wol_auto` and the exit action stay with their record, by id. A
+/// record `f` made takes `fresh`, and one `f` folded into another is gone.
+pub fn with_shared<R>(
+    hosts: &mut Vec<KnownHost>,
+    fresh: (bool, ExitAction),
+    f: impl FnOnce(&mut pf_client_core::trust::KnownHosts) -> R,
+) -> R {
+    for h in hosts.iter_mut().filter(|h| h.id.is_none()) {
+        h.id = Some(pf_client_core::presets::new_record_uuid());
+    }
+    let console: std::collections::HashMap<String, (bool, ExitAction)> = hosts
+        .iter()
+        .filter_map(|h| Some((h.id.clone()?, (h.wol_auto, h.exit_action))))
+        .collect();
+    let mut shared = pf_client_core::trust::KnownHosts {
+        hosts: hosts.drain(..).map(|h| h.shared).collect(),
+    };
+    let out = f(&mut shared);
+    hosts.extend(shared.hosts.into_iter().map(|shared| {
+        let (wol_auto, exit_action) = shared
+            .id
+            .as_ref()
+            .and_then(|id| console.get(id))
+            .copied()
+            .unwrap_or(fresh);
+        KnownHost {
+            shared,
+            wol_auto,
+            exit_action,
+        }
+    }));
+    out
 }
 
 impl KnownHost {
@@ -184,6 +220,9 @@ impl KnownHost {
             }
         }
         self.prev_addrs.truncate(pf_client_core::trust::PREV_ADDRS_MAX);
+        for given in &t.added_addrs {
+            self.add_addr(&given.addr, given.port);
+        }
         if self.mac.is_empty() {
             self.mac = t.mac;
         }
@@ -676,6 +715,28 @@ mod tests {
         assert_eq!((h.name.as_str(), h.addr.as_str()), ("ht", "100.64.0.2"));
         assert_eq!(h.prev_addrs, ["192.168.1.2"]);
         assert_eq!((h.id.as_ref(), h.game_profile("doom")), (ht.id.as_ref(), Some("p1")));
+    }
+
+    /// A paired host typed at its VPN address, where its certificate answers: the address
+    /// goes onto its record, which stays where it is and keeps its exit action. A later
+    /// pairing keeps the address the player gave.
+    #[test]
+    fn a_typed_address_of_a_saved_host_joins_its_record() {
+        use pf_client_core::trust::{HostEdit, TypedAdd};
+        let mut hosts = vec![paired_at("192.168.1.2", 0x5a)];
+        hosts[0].exit_action = ExitAction::Sleep;
+        let (pin, port) = (hosts[0].fp_hex.clone(), hosts[0].port);
+        let fresh = (false, ExitAction::None);
+        let edit = HostEdit::typed(String::new(), "100.64.0.2".into(), port);
+        let added = with_shared(&mut hosts, fresh, |known| known.add_answering(&edit, Some(&pin)));
+        assert!(matches!(added, Ok(TypedAdd::Joined { .. })));
+        assert_eq!(hosts.len(), 1, "no second card");
+        assert_eq!(
+            (hosts[0].addr.as_str(), hosts[0].exit_action),
+            ("192.168.1.2", ExitAction::Sleep)
+        );
+        assert!(upsert_known_host(&mut hosts, paired_at("192.168.1.2", 0x5a)).is_none());
+        assert!(hosts[0].is_added("100.64.0.2", port));
     }
 
     /// The LAN and Tailscale records an older build saved fold into the first: one card, both
