@@ -141,6 +141,10 @@ pub trait AudioSink: Send + Sync {
     /// neither counted as one nor placed against the picture.
     fn conceal(&self, samples: Samples<'_>) -> Result<()>;
 
+    /// The packets about to be fed are for audio already concealed: the wire was late, not
+    /// lossy. A sink that steers its depth runs deeper for it.
+    fn late_packets(&self) {}
+
     /// Queue depth in ms, or `None` if sink can't report.
     fn depth_ms(&self) -> Option<i64> {
         None

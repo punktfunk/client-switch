@@ -364,3 +364,15 @@ record their clocks; the numbers below are under that profile unless an item say
     its vblank there, the margin went to 1.25 ms and stayed, and no other frame of the session
     missed a vblank after the first window.
   - Composition took 0.76 ms.
+- The audio ring on the same console, read from v1.4.0's two logs on the LAN (2026-12-10; six
+  sessions, 360 windows of `audio[10s]`) and the two logs of `e099010` over the VPN path
+  (2026-12-09; 19 windows).
+  - On the LAN 200 packets a second arrived with none missing, and the longest gap of a window
+    was 25 to 28 ms in the median. A window concealed 12 to 14 frames and shed 5 to 7. The
+    target stood at 0 or 10 ms in 250 windows, and every one of them concealed.
+  - Over the VPN path the longest gap was 46 to 56 ms in the median. A window concealed 19 to
+    39 frames, shed 7 to 10 and underran audibly about once.
+  - One VPN session's target went 40, 30, 20 ms while its windows concealed 2 to 4, 6 to 11
+    and 18 to 23 frames. A window at 70 ms concealed none.
+  - The host's audio peaked at -11 dBFS and ran -31 dBFS RMS in the median window, and one
+    window reached full scale. audout reported volume 1.0 at every open.
