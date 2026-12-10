@@ -105,7 +105,8 @@ impl AudioStage {
 
     /// One packet arriving at `now`, concealment included, into the sink. Concealment fills the
     /// hole BEFORE the packet, so it is stamped that many milliseconds earlier than the packet.
-    /// Frames [`Self::quiet`] already played for that hole are not concealed again.
+    /// Frames [`Self::quiet`] already played for that hole are not concealed again, and the
+    /// sink is told when their packets came after all.
     pub fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8], now: Instant) -> Result<()> {
         self.last_packet = Some(now);
         let Self {
@@ -121,7 +122,12 @@ impl AudioStage {
             ..
         } = self;
         let channels = *channels;
-        let missing = gaps.missing_before(seq).saturating_sub(drought.packet());
+        let concealed = drought.packet();
+        let lost = gaps.missing_before(seq);
+        if drought.arrived_late(concealed, lost) {
+            sink.late_packets();
+        }
+        let missing = lost.saturating_sub(concealed);
         f32.clear();
         // A concealment frame gets exactly one frame of buffer: with no packet libopus takes
         // `out.len() / channels` as the frame size and rejects an illegal one.
@@ -205,17 +211,18 @@ impl AudioStage {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
 
     use super::*;
     use crate::core::media::AudioFormat;
 
-    /// Keeps every stereo buffer it is given, with its stamp (`None` for concealment), and
-    /// reports a fixed queue depth.
-    struct Recorder(Mutex<Vec<(usize, Option<u64>)>>, Option<i64>);
+    /// Keeps every stereo buffer it is given, with its stamp (`None` for concealment), reports
+    /// a fixed queue depth, and counts the times it is told of late packets.
+    struct Recorder(Mutex<Vec<(usize, Option<u64>)>>, Option<i64>, AtomicU32);
 
     fn recorder(depth_ms: Option<i64>) -> Arc<Recorder> {
-        Arc::new(Recorder(Mutex::new(Vec::new()), depth_ms))
+        Arc::new(Recorder(Mutex::new(Vec::new()), depth_ms, AtomicU32::new(0)))
     }
 
     impl AudioSink for Recorder {
@@ -240,6 +247,10 @@ mod tests {
             let Samples::F32(pcm) = samples;
             self.0.lock().unwrap().push((pcm.len(), None));
             Ok(())
+        }
+
+        fn late_packets(&self) {
+            self.2.fetch_add(1, Ordering::Relaxed);
         }
 
         fn depth_ms(&self) -> Option<i64> {
@@ -296,6 +307,31 @@ mod tests {
         stage.quiet(at(35)).unwrap();
         stage.play(5, 125_000_000, &packet(&mut encoder), at(36)).unwrap();
         assert_eq!(sink.0.lock().unwrap()[6], (frame, Some(125_000_000)));
+    }
+
+    /// Packets that come for frames already concealed are late, and the sink hears of it
+    /// once. Frames concealed for packets that never come are loss, and it hears nothing.
+    #[test]
+    fn packets_for_concealed_frames_are_reported_late() {
+        let sink = recorder(Some(0));
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder = opus::Encoder::new(SAMPLE_RATE, opus::Channels::Stereo, opus::Application::LowDelay).unwrap();
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let late = || sink.2.load(Ordering::Relaxed);
+        stage.play(0, 100_000_000, &packet(&mut encoder), t0).unwrap();
+        stage.quiet(at(10)).unwrap();
+        stage.quiet(at(15)).unwrap();
+        // Seq 1 and 2 never came: the two concealed frames stood in for them.
+        stage.play(3, 115_000_000, &packet(&mut encoder), at(20)).unwrap();
+        assert_eq!(late(), 0);
+        stage.quiet(at(30)).unwrap();
+        stage.quiet(at(35)).unwrap();
+        // Seq 4 was only held back: both concealed frames were for audio that came.
+        stage.play(4, 120_000_000, &packet(&mut encoder), at(36)).unwrap();
+        assert_eq!(late(), 1);
+        stage.play(5, 125_000_000, &packet(&mut encoder), at(36)).unwrap();
+        assert_eq!(late(), 1, "the packets behind it are in time");
     }
 
     /// A ring deep enough to cover the quiet plays it out: concealing would only add depth.

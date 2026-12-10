@@ -433,6 +433,44 @@ the tester's host.
 | The eye, handheld and docked with black bars (a 4:3 game) | the picture's colours as before; the bars black |
 | `present[10s]` `refresh measured … Hz`, handheld and docked | the panel's own rate. Beside `arrivals at … ms` it says how fast the arrivals walk through the refresh: 0.06 Hz off the stream's 60 is one cycle every 17 s |
 
+### Audio on a link that delivers in clumps: what changed and how to test
+
+Not run on a console yet. The pin moved for it: core gained `DroughtConceal::arrived_late` and
+`JitterPolicy::note_late_packets` (monorepo PR 2898).
+
+**Why.** The wire holds audio back and then delivers it together: 25 ms of it at least once in
+a window on the LAN, 46 to 56 ms over a VPN path, with none lost (NOTES, 2026-12-10). The ring
+played at the policy's 10 ms floor, which is the depth core's concealment starts at. So each
+hold was concealed, its packets came after all, and the surplus was shed again: 12 to 14 frames
+concealed and 5 to 7 shed a window on the LAN, 19 to 39 and 7 to 10 over the VPN path, heard as
+crackle. Concealment also kept the ring off the underruns and near-misses that grow its target,
+so the target stayed at the floor and stepped back to it half a minute after every stall.
+
+- **A quiet whose packets come after all grows the target.** The stage tells the sink, and the
+  policy takes it as a near-miss: one 10 ms step in five seconds, held while such quiets keep
+  coming, given back after half a minute without one. The late packets stay in the ring as the
+  depth that covers the next hold. A quiet whose packets are lost changes nothing: depth does
+  not play a packet that never comes.
+- **The base target is the policy's floor**, 10 ms where it was 0 under the same floor, so the
+  first step of growth already deepens the ring.
+- `audio[10s]` adds `N quiets late`.
+
+**What it costs.** Audio plays later by about what the link holds back. A model of the LAN's
+holds settles at a 30 ms target and of the VPN path's at 60 ms, where both sat at the floor. A
+link that holds nothing back stays at the floor.
+
+**The test.** Fifteen minutes of one game on the LAN, then over the VPN path.
+
+| Read | Pass |
+| --- | --- |
+| `audio[10s]` on the LAN: `concealed`, `sheds`, `quiets late`, the target | past the first minute `concealed` and `sheds` 0 in most windows, a few in the window of a shrink; the target 20 to 40 ms |
+| The same over the VPN path | `concealed` in single figures in a window with no pause over 100 ms; the target 50 to 70 ms |
+| `a/v` in `audio[10s]` and `stats:` | its earlier value plus what the target grew, steady |
+| The ear, on steady music | no crackle on the LAN; over the VPN path only at a stall |
+
+This replaces the audio row's pass mark in the latency round above: the target is no longer
+expected near 10 ms on Wi-Fi.
+
 ### What a datagram costs: the instruments
 
 **Known** (NOTES, 2026-11-29 to 2026-12-03). A received datagram costs the system 284
