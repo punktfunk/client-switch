@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
+use pf_client_core::library::GameOverrides;
 use pf_console_app::session::timeline::queued_present_priority;
 use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
@@ -95,6 +96,17 @@ pub(super) fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
     }
 }
 
+/// [`stream_mode`] with what the host set for the launched game fitted to this console's output:
+/// its lines and rate never go above the panel, and the size never above the codec's wall.
+pub(super) fn launch_mode(settings: &store::Settings, native: Mode, overrides: Option<&GameOverrides>) -> Mode {
+    let mode = stream_mode(settings, native);
+    let Some(overrides) = overrides else {
+        return mode;
+    };
+    let wall = punktfunk_core::render_scale::max_dimension(&settings.codec);
+    punktfunk_core::game_overrides::fit(mode, native, overrides, wall)
+}
+
 /// Starts the connect on its own thread.
 pub(super) fn spawn(
     media: &Media,
@@ -109,7 +121,7 @@ pub(super) fn spawn(
     std::thread::Builder::new()
         .name("pf-connect".into())
         .spawn(move || {
-            let mode = stream_mode(&settings, native);
+            let mode = launch_mode(&settings, native, target.overrides.as_ref());
             tracing::info!("requesting {}x{}@{}", mode.width, mode.height, mode.refresh_hz);
             session::connect(
                 &session::ConnectParams {
@@ -157,6 +169,8 @@ pub(super) struct Launch {
     pub launch: Option<String>,
     pub preset: Option<String>,
     pub profile: Option<String>,
+    /// What the host set for the game, from the library it was picked in.
+    pub overrides: Option<GameOverrides>,
 }
 
 /// A connect in flight with what it dialled and the session settings.
@@ -196,6 +210,10 @@ pub(super) fn start(
             settings.hdr_enabled,
         );
     }
+    // The game's HDR and pad replace the player's before the pad in hand resolves "Automatic".
+    if let Some(overrides) = &want.overrides {
+        settings.apply_game_overrides(overrides);
+    }
     if let Some(pad) = pad {
         settings.set_gamepad_type(super::pads::resolve_kind(settings.gamepad_type(), pad));
     }
@@ -220,7 +238,7 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         profile: want.profile,
         pq: state.pq_of(&fingerprint),
         saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
-        overrides: None,
+        overrides: want.overrides,
     })
 }
 
@@ -277,6 +295,7 @@ mod tests {
             launch: None,
             preset: None,
             profile: None,
+            overrides: None,
         };
         let dialed = target(&state, want("10.0.0.2")).unwrap();
         assert_eq!((dialed.fingerprint, dialed.pq), ([0x11; 32], Some(pin)));
@@ -293,6 +312,35 @@ mod tests {
             (unsaved.fingerprint, unsaved.pq, unsaved.saved),
             ([0x33; 32], None, false)
         );
+    }
+
+    /// What the host set for a game fits the console's output: its lines and rate, never above
+    /// the panel. A game with nothing set dials the output.
+    #[test]
+    fn a_games_own_size_and_rate_fit_the_output() {
+        let output = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let settings = store::Settings::default();
+        let set = |lines, hz| GameOverrides {
+            lines: Some(lines),
+            hz: Some(hz),
+            ..GameOverrides::default()
+        };
+        assert_eq!(launch_mode(&settings, output, None), output);
+        assert_eq!(
+            launch_mode(&settings, output, Some(&set(720, 30))),
+            Mode {
+                width: 1280,
+                height: 720,
+                refresh_hz: 30,
+                refresh_mhz: 0,
+            }
+        );
+        assert_eq!(launch_mode(&settings, output, Some(&set(2160, 120))), output);
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.

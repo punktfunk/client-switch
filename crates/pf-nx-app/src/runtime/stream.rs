@@ -473,7 +473,7 @@ fn stream(
             (width, height) = app.display.ui_size();
             scale = overlay_scale(height);
             let _ = input.to.send(ToInput::Output(fitted));
-            follow_output(app, connected, settings);
+            follow_output(app, connected, settings, target);
         }
         let fired = take_routed(&input, &mut ring, width, height);
         // What the dial shows follows what its slots changed.
@@ -605,13 +605,19 @@ fn overlay_scale(height: u32) -> f32 {
     (height as f32 / 800.0).clamp(0.75, 3.0)
 }
 
-/// Docked or undocked: a session on "Native" asks the host for the display's new mode, without a
-/// redial. A refused ask streams on at the old size, scaled by the presenter.
-fn follow_output(app: &App, connected: &Connected, settings: &crate::services::store::Settings) {
+/// Docked or undocked: a session on "Native" asks the host for the display's new mode, with the
+/// game's own lines and rate fitted to it, without a redial. A refused ask streams on at the old
+/// size, scaled by the presenter.
+fn follow_output(
+    app: &App,
+    connected: &Connected,
+    settings: &crate::services::store::Settings,
+    target: &crate::core::model::ConnectTarget,
+) {
     if !connect::follows_output(settings) {
         return;
     }
-    let want = connect::stream_mode(settings, super::menu::native_mode(app));
+    let want = connect::launch_mode(settings, super::menu::native_mode(app), target.overrides.as_ref());
     let client = connected.client();
     if want == client.mode() {
         return;
