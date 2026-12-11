@@ -3,10 +3,9 @@
 //! kept in `extra` under an `nx.` prefix as `nx.handheld_gyro`.
 
 use pf_client_core::trust::Settings;
+use pf_console_app::platform::HandheldGyro;
 
 pub use pf_console_app::core::settings::*;
-
-use crate::core::model::HandheldGyro;
 
 /// The console-only row picking the handheld gyro: `"console"` (the default) or `"controller"`.
 /// No screen sets it yet; the shared settings screen is to grow a row writing these names.

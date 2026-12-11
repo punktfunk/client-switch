@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use ash::vk;
 use pf_client_video::video_color::csc_rows;
-use pf_nx_app::platform::{Display, Fit, FrameReport, Refresh, Rgba};
+use pf_console_app::platform::{Display, Fit, FrameReport, Refresh, Rgba};
 
 use crate::device::{GpuDevice, Target};
 use crate::output::Output;

@@ -1103,6 +1103,7 @@ dependencies = [
  "anyhow",
  "image",
  "miniz_oxide 0.8.9",
+ "opus",
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",
@@ -1110,6 +1111,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "skia-safe",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1176,6 +1178,7 @@ version = "1.4.0"
 dependencies = [
  "anyhow",
  "ash",
+ "pf-console-app",
  "pf-nx-app",
  "pf-nx-platform",
  "pf-nx-vk",
@@ -1189,6 +1192,7 @@ name = "pf-nx-platform"
 version = "1.4.0"
 dependencies = [
  "anyhow",
+ "pf-console-app",
  "pf-nx-app",
  "pf-nx-sys",
  "pf-nx-vk",
@@ -1227,7 +1231,7 @@ dependencies = [
  "anyhow",
  "ash",
  "pf-client-video",
- "pf-nx-app",
+ "pf-console-app",
  "punktfunk-core",
  "skia-safe",
  "tracing",

@@ -9,7 +9,7 @@ use punktfunk_core::input::gamepad::{MOTION_ACCEL_LSB_PER_G, MOTION_GYRO_LSB_PER
 use punktfunk_core::quic::RichInput;
 
 use super::pads::SLOTS;
-use crate::platform::Motion;
+use pf_console_app::platform::Motion;
 
 /// The wire's gyro counts per rad/s.
 const GYRO_LSB_PER_RAD_S: f32 = MOTION_GYRO_LSB_PER_DEG_S as f32 * 180.0 / std::f32::consts::PI;

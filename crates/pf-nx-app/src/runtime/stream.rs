@@ -31,9 +31,9 @@ use super::{App, StreamOutcome};
 use crate::core::model::GamepadType;
 use crate::core::perf::Uplink;
 use crate::core::settings::{ConsoleSettings, NxSettings, GYRO_CONTROLLER_KEY};
-use crate::platform::{Fit, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
 use crate::services::paths;
 use crate::session::{Connected, InputSender};
+use pf_console_app::platform::{Fit, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
 
 /// Input thread cadence: 250 Hz, under the pad's own report rate.
 const INPUT_PERIOD: Duration = Duration::from_millis(4);
@@ -795,7 +795,7 @@ struct PerfWindow {
 }
 
 impl StreamPerf {
-    fn note(&mut self, report: &crate::platform::FrameReport) {
+    fn note(&mut self, report: &pf_console_app::platform::FrameReport) {
         self.frames += 1;
         self.missed += u64::from(report.missed);
         self.pictures += u64::from(report.new_picture);

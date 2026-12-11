@@ -21,6 +21,7 @@ anyhow.workspace = true
 tracing.workspace = true
 skia-safe.workspace = true
 pf-nx-app = { path = "../pf-nx-app" }
+pf-console-app.workspace = true
 pf-nx-sys = { path = "../pf-nx-sys" }
 pf-nx-vk = { path = "../pf-nx-vk", features = ["skia-vulkan"] }
 
@@ -29,6 +30,7 @@ pf-nx-vk = { path = "../pf-nx-vk", features = ["skia-vulkan"] }
 anyhow.workspace = true
 tracing.workspace = true
 pf-nx-app = { path = "../pf-nx-app" }
+pf-console-app.workspace = true
 pf-nx-sys = { path = "../pf-nx-sys" }
 pf-nx-vk = { path = "../pf-nx-vk" }
 

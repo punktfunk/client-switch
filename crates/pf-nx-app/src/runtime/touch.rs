@@ -4,7 +4,7 @@
 use punktfunk_core::input::{InputEvent, InputKind};
 use punktfunk_core::video_fit::{self, VideoFit};
 
-use crate::platform::TouchPoint;
+use pf_console_app::platform::TouchPoint;
 
 /// Where the picture sits: the output it is drawn in and the stream frame, both in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

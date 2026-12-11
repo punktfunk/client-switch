@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use pf_nx_app::core::caps::VideoCaps;
-use pf_nx_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
-use pf_nx_app::platform::fake::{FakeLifecycle, FakePads};
-use pf_nx_app::platform::{
+use pf_console_app::platform::fake::{FakeLifecycle, FakePads};
+use pf_console_app::platform::{
     AudioOut, AudioPort, DeviceInfo, Display, Lifecycle, Platform, Storage, StreamSpec, SystemEvent, VideoDecoders,
 };
+use pf_nx_app::core::caps::VideoCaps;
+use pf_nx_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
 use punktfunk_core::reanchor::DecoderClass;
 
 /// How the host platform is asked to run.
@@ -261,9 +261,9 @@ fn pads(script: Option<&Path>) -> Result<FakePads> {
     Ok(pads)
 }
 
-fn sample_from_json(v: &serde_json::Value) -> pf_nx_app::platform::PadSample {
+fn sample_from_json(v: &serde_json::Value) -> pf_console_app::platform::PadSample {
     let n = |k: &str| v.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    pf_nx_app::platform::PadSample {
+    pf_console_app::platform::PadSample {
         slot: n("slot") as u8,
         buttons: n("buttons") as u32,
         lx: n("lx") as i16,
@@ -319,7 +319,10 @@ fn display(opts: &Options) -> Result<(Box<dyn Display>, HostVideo, String, Strin
         }
     }
     Ok((
-        Box::new(pf_nx_app::platform::fake::FakeDisplay::new(opts.width, opts.height)),
+        Box::new(pf_console_app::platform::fake::FakeDisplay::new(
+            opts.width,
+            opts.height,
+        )),
         HostVideo {
             #[cfg(all(target_os = "linux", feature = "pyrowave"))]
             pyro: None,
@@ -354,6 +357,7 @@ pub fn platform(opts: &Options) -> Result<Platform> {
             ui,
             applet_mode: false,
             languages: Vec::new(),
+            fonts: Vec::new(),
         },
     })
 }
@@ -387,7 +391,7 @@ mod tests {
         std::fs::write(&path, r#"[[{"slot":0,"buttons":4096}],[]]"#).unwrap();
         let mut p = pads(Some(&path)).unwrap();
         let mut out = Vec::new();
-        pf_nx_app::platform::Pads::poll(&mut p, &mut out);
+        pf_console_app::platform::Pads::poll(&mut p, &mut out);
         assert_eq!(out[0].buttons, 4096);
     }
 }

@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::{App, UiOutcome};
-use crate::platform::{Display, PadSample, Rgba};
+use pf_console_app::platform::{Display, PadSample, Rgba};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

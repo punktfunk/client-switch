@@ -14,6 +14,7 @@ tracing.workspace = true
 serde_json.workspace = true
 punktfunk-core.workspace = true
 pf-nx-app = { path = "../pf-nx-app" }
+pf-console-app.workspace = true
 
 [features]
 # The PyroWave lane on a Linux box, with pf-nx-vk's. Out of v1 (plan D14).

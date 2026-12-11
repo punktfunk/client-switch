@@ -2,7 +2,7 @@
 //! on every pad's actuators: the host's motor levels on 160 and 320 Hz, or a game's own Switch
 //! rumble report at its frequencies.
 
-use pf_nx_app::platform::{HandheldGyro, Motion, PadFeedback, PadKind, PadSample, Pads, TouchPoint};
+use pf_console_app::platform::{HandheldGyro, Motion, PadFeedback, PadKind, PadSample, Pads, TouchPoint};
 use pf_nx_sys::hid::{self, Style, Vibration};
 
 use crate::pad_map;
@@ -122,6 +122,9 @@ impl Pads for NxPads {
                 ry: pad_map::stick(raw.ry),
                 lt,
                 rt,
+                // A Joy-Con has no touchpad, and its sensors answer `Pads::motion`.
+                touch: [None; 2],
+                motion: None,
             });
         }
     }
@@ -135,6 +138,8 @@ impl Pads for NxPads {
                 amp_high: b.amp_high,
                 freq_high: b.freq_high,
             }),
+            // A Joy-Con has no lightbar, triggers or voice coils.
+            PadFeedback::Light { .. } | PadFeedback::Trigger { .. } | PadFeedback::Haptics(_) => return,
         };
         let moving = sides.iter().any(|v| v.amp_low > 0.0 || v.amp_high > 0.0);
         let bit = 1u8.checked_shl(u32::from(slot)).unwrap_or(0);

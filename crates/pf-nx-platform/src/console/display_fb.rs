@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
-use pf_nx_app::platform::{Display, Fit, FrameReport, OperationMode, Refresh, Rgba};
+use pf_console_app::platform::{Display, Fit, FrameReport, OperationMode, Refresh, Rgba};
 use pf_nx_sys::{fb, vi};
 use skia_safe::{AlphaType, Color, ColorType, ImageInfo};
 

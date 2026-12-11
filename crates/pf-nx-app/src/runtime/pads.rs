@@ -13,7 +13,7 @@ use punktfunk_core::input::{gamepad, key_vk, InputEvent, InputKind};
 
 use crate::core::dial::{PadDial, PadRoute};
 use crate::core::model::GamepadType;
-use crate::platform::{PadKind, PadSample};
+use pf_console_app::platform::{PadKind, PadSample};
 
 /// Slots the console reports: one per player.
 pub const SLOTS: usize = 4;

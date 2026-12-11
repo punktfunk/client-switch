@@ -12,7 +12,7 @@ use pf_client_core::switch_rumble::{self, Bands};
 use punktfunk_core::quic::{HidOutput, HID_RAW_OUTPUT};
 
 use super::pads::SLOTS;
-use crate::platform::{PadFeedback, Pads};
+use pf_console_app::platform::{PadFeedback, Pads};
 
 /// A host repeats a held rumble about every 50 ms, so one quiet this long has stopped, or its
 /// stop was lost. The desktop client's pacer holds as long.
@@ -104,7 +104,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::platform::fake::FakePads;
+    use pf_console_app::platform::fake::FakePads;
 
     const STRONG: [u8; 10] = [0x10, 0, 0x74, 0x00, 0x3D, 0x72, 0x00, 0x51, 0x40, 0x40];
 

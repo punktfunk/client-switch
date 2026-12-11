@@ -16,11 +16,11 @@ use super::{testrun, App, UiOutcome, SUSPENDED};
 use crate::core::model::GamepadType;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::core::settings::ConsoleSettings;
-use crate::platform::{PadKind, PadSample};
 use crate::services::discovery::Discovery;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, StateWriter};
 use crate::ui::{Browse, Client, Service};
+use pf_console_app::platform::{PadKind, PadSample};
 
 /// The notices `build.rs` writes beside the crate, compiled in deflated: the NRO ships no copy.
 const NOTICES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate"));
@@ -126,7 +126,7 @@ pub(super) fn run(app: &mut App, notice: Option<String>) -> Result<UiOutcome> {
     if let Some(notice) = notice {
         handles.console.set_notice(notice);
     }
-    app.display.set_stream(false, crate::platform::Fit::Contain);
+    app.display.set_stream(false, pf_console_app::platform::Fit::Contain);
 
     let mut perf = Perf::new();
     let mut menu_pads = MenuPads::default();
@@ -285,7 +285,7 @@ fn pad_label(batch: &[PadSample]) -> Option<&'static str> {
         PadKind::JoyConLeft => "Joy-Con (L)",
         PadKind::JoyConRight => "Joy-Con (R)",
         PadKind::SwitchPro => "Pro Controller",
-        PadKind::Other => pf_l10n::console::console_pad_fallback_name(),
+        PadKind::Other | PadKind::DualSense | PadKind::DualSenseEdge => pf_l10n::console::console_pad_fallback_name(),
     })
 }
 

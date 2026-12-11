@@ -8,7 +8,7 @@ on Vulkan (Mesa NVK, linked statically), the shared console UI and NVDEC through
 
 | Crate | What | `unsafe` |
 | --- | --- | --- |
-| `pf-nx-app` | session, console hosting, services, run loop, **seams** (`platform/`) + fakes | forbidden |
+| `pf-nx-app` | session, console hosting, services, run loop, over the seams (`pf_console_app::platform`) | forbidden |
 | `pf-nx-vk` | device, presenter, UI layer, PyroWave lane (Linux + console only) | with `// SAFETY:` |
 | `pf-nx-sys` | hand-written libnx / libavcodec / NVK FFI, layout tests, newlib shims | with `// SAFETY:` |
 | `pf-nx-platform` | the console's seam implementations (pure maps build anywhere) | via sys/vk |

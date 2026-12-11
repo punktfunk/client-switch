@@ -2,16 +2,6 @@
 //! model is `pf_console_app`'s; what follows is the Switch's own.
 pub use pf_console_app::core::model::*;
 
-/// Which sensor turns pad 0 while the console is played handheld.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HandheldGyro {
-    /// The console's own sensor, at the middle of what the player turns.
-    #[default]
-    Console,
-    /// The attached right Joy-Con's, at the console's edge.
-    Controller,
-}
-
 /// The dial's Controller type step on this console: Automatic, the two Nintendo kinds its pads
 /// are, then the shared order ([`GamepadType::next_on_dial`]), which names no Nintendo kind.
 pub fn nx_next_on_dial(kind: GamepadType) -> GamepadType {

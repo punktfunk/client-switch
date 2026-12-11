@@ -12,12 +12,12 @@ use punktfunk_core::quic::v2::hello::ScreenWish;
 
 use crate::core::model::{ConnectTarget, Persisted};
 use crate::core::settings::ConsoleSettings;
-use crate::platform::PadKind;
 use crate::services::power::ExitPlan;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared};
 use crate::session::{self, Media};
 use crate::ui::Service;
+use pf_console_app::platform::PadKind;
 
 /// A connect in flight. Dropping it cancels the attempt and winds a landed session down off the
 /// calling thread.

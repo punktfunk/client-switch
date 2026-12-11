@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
-use pf_nx_app::platform::{DeviceInfo, Display, OperationMode, Platform, Storage, VideoDecoders};
+use pf_console_app::platform::{DeviceInfo, Display, OperationMode, Platform, Storage, VideoDecoders};
 use pf_nx_sys::{applet, nvk, set, setsys, socket, vi};
 use pf_nx_vk::{GpuDevice, Pacing, Presenter, Target, VideoSlot, Vsync};
 
@@ -178,6 +178,7 @@ pub fn platform(kind: DisplayKind) -> Result<Platform> {
             applet::AppletType::Application | applet::AppletType::SystemApplication
         ),
         languages: set::system_languages(),
+        fonts: Vec::new(),
     };
     Ok(Platform {
         display,

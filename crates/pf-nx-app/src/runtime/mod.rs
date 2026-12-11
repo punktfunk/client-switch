@@ -1,7 +1,7 @@
 //! The title's life: start-up, then the menu and the stream in turn, then the one exit.
 //!
 //! [`run`] never returns. The console records a title that returns from `main` as a crash, so
-//! every way out goes through [`crate::platform::Lifecycle::exit`] after the logs are flushed.
+//! every way out goes through [`pf_console_app::platform::Lifecycle::exit`] after the logs are flushed.
 
 mod connect;
 mod hud;
@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::core::model::bitrate_max_kbps;
-use crate::platform::{Clocks, Display, Lifecycle, Pads, Platform, SocketCalls, SystemEvent};
 use crate::services::power::ExitPlan;
 use crate::services::store;
 use crate::session::{self, Media};
+use pf_console_app::platform::{Clocks, Display, Lifecycle, Pads, Platform, SocketCalls, SystemEvent};
 
 /// The halves of the platform the loops share, owned by the main thread.
 pub(crate) struct App {
@@ -32,7 +32,7 @@ pub(crate) struct App {
     pub identity: (String, String),
     /// A scripted run from `test-run.json`, taken at start-up.
     pub test_run: Option<testrun::TestRun>,
-    pub device: crate::platform::DeviceInfo,
+    pub device: pf_console_app::platform::DeviceInfo,
 }
 
 impl App {
@@ -93,7 +93,11 @@ impl App {
             let secs = now.at.duration_since(then.at).as_secs_f64();
             let mut lines = vec![now.calls.window(&then.calls, &now.sockets, &then.sockets, secs)];
             if !now.threads.is_empty() {
-                lines.push(crate::platform::thread_window(&now.threads, &then.threads, secs));
+                lines.push(pf_console_app::platform::thread_window(
+                    &now.threads,
+                    &then.threads,
+                    secs,
+                ));
             }
             lines
         });
@@ -104,7 +108,7 @@ impl App {
 
 /// What the title had asked of the system and used of its cores at one instant.
 pub(crate) struct Load {
-    calls: crate::platform::SystemCalls,
+    calls: pf_console_app::platform::SystemCalls,
     sockets: SocketCalls,
     threads: Vec<(String, u64)>,
     at: Instant,
@@ -303,7 +307,7 @@ fn alternate(app: &mut App) -> Option<ExitPlan> {
 }
 
 /// What the host's device list calls this console: "Switch" and its firmware.
-fn client_label(device: &crate::platform::DeviceInfo) -> String {
+fn client_label(device: &pf_console_app::platform::DeviceInfo) -> String {
     format!("Switch {}", device.firmware).trim_end().to_string()
 }
 

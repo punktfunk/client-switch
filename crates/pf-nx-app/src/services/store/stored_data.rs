@@ -15,10 +15,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{self, AddedAddr, PresentPriority, StatsVerbosity};
+use pf_console_app::platform::HandheldGyro;
 use pf_console_app::session::timeline::queued_present_priority;
 
 use crate::core::caps::VideoCaps;
-use crate::core::model::{CodecPref, ExitAction, GamepadType, HandheldGyro, KnownHost, Persisted};
+use crate::core::model::{CodecPref, ExitAction, GamepadType, KnownHost, Persisted};
 use crate::core::settings::{ConsoleSettings, NxSettings};
 use crate::core::VERSION;
 use crate::services::paths::{self, AppFacts};

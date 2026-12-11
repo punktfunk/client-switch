@@ -21,7 +21,7 @@ use punktfunk_core::audio::{crossfade_drop, crossfade_insert, AvSync, AvSyncObse
 use punktfunk_core::client::NativeClient;
 
 use crate::core::media::{AudioFormat, AudioSink, Samples};
-use crate::platform::AudioPort;
+use pf_console_app::platform::AudioPort;
 
 /// The base is the policy's floor, one 5 ms `AudioOut` grain plus a packet, so a clean link
 /// plays at it and the first step of growth already deepens the ring. Underruns and packets
@@ -404,9 +404,9 @@ mod tests {
     use punktfunk_core::audio::AudioLayout;
 
     use super::*;
-    use crate::platform::fake::FakeAudio;
-    use crate::platform::AudioOut;
     use crate::session::audio::AudioStage;
+    use pf_console_app::platform::fake::FakeAudio;
+    use pf_console_app::platform::AudioOut;
 
     /// The console's grain: one 5 ms frame, stereo.
     const GRAIN: usize = 240 * 2;
