@@ -1,10 +1,10 @@
 pub mod caps;
 pub mod dial;
 pub mod errors;
-pub mod input;
+pub use pf_console_app::core::input;
 pub mod media;
 pub mod model;
-pub mod perf;
+pub use pf_console_app::core::perf;
 pub mod settings;
 
 /// The packaged version (`1.0.0`, or `1.0.0+gabc1234` off a tag), threaded in by
