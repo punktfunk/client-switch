@@ -195,7 +195,12 @@ pub fn run(platform: Platform) -> ! {
         device,
     } = platform;
     // Without a log there is nothing to diagnose a failure from; the title still runs.
-    let flush = crate::logger::init_subscriber(&crate::services::paths::logs_dir(), log).ok();
+    let files = crate::logger::LogFiles {
+        dir: crate::services::paths::logs_dir(),
+        app: "punktfunk-switch",
+        version: crate::core::VERSION,
+    };
+    let flush = crate::logger::init_subscriber(files, &[crate::services::paths::app_dir()], log).ok();
     install_panic_hook();
     let language = pf_l10n::set_languages(&device.languages);
     tracing::info!(
