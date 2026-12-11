@@ -15,6 +15,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{self, AddedAddr, PresentPriority, StatsVerbosity};
+use pf_console_app::session::timeline::queued_present_priority;
 
 use crate::core::caps::VideoCaps;
 use crate::core::model::{CodecPref, ExitAction, GamepadType, HandheldGyro, KnownHost, Persisted};
@@ -285,7 +286,7 @@ fn a_stored_document_loads_with_every_field() {
     let s = &loaded.settings;
     assert_eq!((s.bitrate_kbps, s.codec_pref()), (24_000, CodecPref::Hevc));
     assert_eq!(s.gamepad_type(), GamepadType::SwitchPro);
-    assert_eq!(s.nx_present_priority(), PresentPriority::Smooth { buffer: 2 });
+    assert_eq!(queued_present_priority(s), PresentPriority::Smooth { buffer: 2 });
     assert_eq!((s.audio_format.as_str(), s.keep_host_audio), ("lossless48", true));
     assert_eq!(s.handheld_gyro(false), HandheldGyro::Controller);
     assert_eq!(s.default_host.as_deref(), Some(DESK_ID));

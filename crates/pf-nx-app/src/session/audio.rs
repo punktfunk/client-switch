@@ -10,6 +10,7 @@ use anyhow::{bail, Result};
 use punktfunk_core::audio::{layout_for, AudioGapTracker, AudioLayout, DroughtConceal};
 
 use crate::core::media::{AudioSink, Samples};
+use crate::session::pump::AudioFeed;
 
 /// 48 kHz, 5 ms frames — punktfunk's fixed audio framing.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -39,6 +40,8 @@ pub struct AudioStage {
     pcm: Box<[f32; SAMPLES_PER_FRAME * MAX_CHANNELS]>,
     /// The level of the host's packets since [`AudioStage::take_level`].
     meter: Meter,
+    /// The session is muted: packets still decode and are metered, silence is what plays.
+    muted: bool,
 }
 
 /// Peak and RMS of decoded samples, full scale 1.0.
@@ -96,17 +99,14 @@ impl AudioStage {
             last: 0,
             pcm: Box::new([0.0; SAMPLES_PER_FRAME * MAX_CHANNELS]),
             meter: Meter::default(),
+            muted: false,
         })
-    }
-
-    pub fn sink_name(&self) -> &'static str {
-        self.sink.name()
     }
 
     /// One packet arriving at `now`, concealment included, into the sink. Concealment fills the
     /// hole BEFORE the packet, so it is stamped that many milliseconds earlier than the packet.
     /// Frames [`Self::quiet`] already played for that hole are not concealed again, and the
-    /// sink is told when their packets came after all.
+    /// sink is told when their packets came after all. A muted session feeds silence.
     pub fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8], now: Instant) -> Result<()> {
         self.last_packet = Some(now);
         let Self {
@@ -119,6 +119,7 @@ impl AudioStage {
             drought,
             sink,
             meter,
+            muted,
             ..
         } = self;
         let channels = *channels;
@@ -155,6 +156,10 @@ impl AudioStage {
             meter.sum_sq += f64::from(s) * f64::from(s);
         }
         meter.samples += *last as u64;
+        if *muted {
+            pcm[..*last].fill(0.0);
+            f32.fill(0.0);
+        }
         if missing == 0 {
             return sink.feed(Samples::F32(&pcm[..*last]), stamp(0));
         }
@@ -163,7 +168,8 @@ impl AudioStage {
 
     /// No packet this tick: one concealed frame once the wire has been quiet and the ring is
     /// running out, both on core's thresholds and within its budget. Called once a frame, so
-    /// concealment keeps pace with playout. A sink that reports no depth is never concealed for.
+    /// concealment keeps pace with playout. A sink that reports no depth is never concealed for,
+    /// and a muted session conceals with silence.
     pub fn quiet(&mut self, now: Instant) -> Result<()> {
         let (Some(last_packet), Some(depth_ms)) = (self.last_packet, self.sink.depth_ms()) else {
             return Ok(());
@@ -180,17 +186,11 @@ impl AudioStage {
             .decoder
             .decode_float(&[], &mut self.pcm[..width], false)
             .map_err(|e| anyhow::anyhow!("opus decode: {e}"))?;
-        self.sink.conceal(Samples::F32(&self.pcm[..frames * self.channels]))
-    }
-
-    /// The sink's queue depth in ms, where it knows one.
-    pub fn depth_ms(&self) -> Option<i64> {
-        self.sink.depth_ms()
-    }
-
-    /// Output-grain underruns, when the sink can report them.
-    pub fn underruns(&self) -> Option<u64> {
-        self.sink.underruns()
+        let concealed = &mut self.pcm[..frames * self.channels];
+        if self.muted {
+            concealed.fill(0.0);
+        }
+        self.sink.conceal(Samples::F32(concealed))
     }
 
     /// The level of the host's packets since the last call, concealment left out: tells "the
@@ -206,6 +206,40 @@ impl AudioStage {
             peak_db: dbfs(f64::from(m.peak)),
             rms_db: dbfs(mean_sq.sqrt()),
         }
+    }
+}
+
+/// The audio pump's view: packets and quiet ticks arrive now, on the pump's thread.
+impl AudioFeed for AudioStage {
+    fn sink_name(&self) -> &'static str {
+        self.sink.name()
+    }
+
+    fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8]) -> Result<()> {
+        Self::play(self, seq, pts_ns, payload, Instant::now())
+    }
+
+    fn quiet(&mut self) -> Result<()> {
+        Self::quiet(self, Instant::now())
+    }
+
+    fn status(&mut self) -> String {
+        let level = self.take_level();
+        format!(
+            "depth={}, underruns={}, level peak={:.1} dBFS rms={:.1} dBFS",
+            self.sink
+                .depth_ms()
+                .map_or_else(|| "n/a".to_string(), |ms| format!("{ms}ms")),
+            self.sink
+                .underruns()
+                .map_or_else(|| "n/a".to_string(), |count| count.to_string()),
+            level.peak_db,
+            level.rms_db,
+        )
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
     }
 }
 
@@ -350,6 +384,54 @@ mod tests {
             stage.quiet(t0 + std::time::Duration::from_millis(ms)).unwrap();
         }
         assert_eq!(sink.0.lock().unwrap().len(), 1);
+    }
+
+    /// A muted session plays silence for packets and concealment alike, while the meter still
+    /// reads the host's level.
+    #[test]
+    fn a_muted_session_plays_silence() {
+        let sink = Arc::new(Silence(Mutex::new(Vec::new())));
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder = opus::Encoder::new(SAMPLE_RATE, opus::Channels::Stereo, opus::Application::LowDelay).unwrap();
+        let t0 = Instant::now();
+        AudioFeed::set_muted(&mut stage, true);
+        stage.play(0, 100_000_000, &packet(&mut encoder), t0).unwrap();
+        stage.play(2, 110_000_000, &packet(&mut encoder), t0).unwrap();
+        stage.quiet(t0 + std::time::Duration::from_millis(20)).unwrap();
+        assert_eq!(*sink.0.lock().unwrap(), [false, false, false], "every buffer silent");
+        assert!(stage.take_level().peak_db > FLOOR_DB, "the host's level still reads");
+    }
+
+    /// Records whether each buffer it is given holds any sound; reports an empty ring.
+    struct Silence(Mutex<Vec<bool>>);
+
+    impl AudioSink for Silence {
+        fn name(&self) -> &'static str {
+            "silence"
+        }
+
+        fn format(&self) -> AudioFormat {
+            AudioFormat::PcmF32 {
+                channels: 2,
+                sample_rate: SAMPLE_RATE,
+            }
+        }
+
+        fn feed(&self, samples: Samples<'_>, _host_pts_ns: u64) -> Result<()> {
+            self.conceal(samples)
+        }
+
+        fn conceal(&self, samples: Samples<'_>) -> Result<()> {
+            let Samples::F32(pcm) = samples else {
+                bail!("the recorder takes PCM, not Opus");
+            };
+            self.0.lock().unwrap().push(pcm.iter().any(|s| *s != 0.0));
+            Ok(())
+        }
+
+        fn depth_ms(&self) -> Option<i64> {
+            Some(0)
+        }
     }
 
     #[test]

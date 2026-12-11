@@ -12,9 +12,8 @@ pub mod audio_out;
 mod connect;
 mod pipeline;
 pub mod probe;
-mod pump;
-mod stage;
-mod timeline;
+
+use pf_console_app::session::{pump, stage};
 
 pub use connect::{connect, ConnectAttempt, ConnectParams, Connected, InputSender};
 pub use pf_console_app::session::StreamStats;

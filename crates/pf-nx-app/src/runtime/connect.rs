@@ -4,12 +4,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
+use pf_console_app::session::timeline::queued_present_priority;
 use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
 
 use crate::core::model::{ConnectTarget, Persisted};
-use crate::core::settings::{ConsoleSettings, NxSettings};
+use crate::core::settings::ConsoleSettings;
 use crate::platform::PadKind;
 use crate::services::power::ExitPlan;
 use crate::services::store::console::ConsoleStore;
@@ -133,7 +134,7 @@ pub(super) fn spawn(
                     // Pad-only: the host draws the cursor.
                     cursor_capture: true,
                     pad_audio_caps: 0,
-                    present_priority: settings.nx_present_priority(),
+                    present_priority: queued_present_priority(&settings),
                     // A spelling the wire can't carry is no wish.
                     screen_wish: ScreenWish::parse(&settings.host_screen),
                 },

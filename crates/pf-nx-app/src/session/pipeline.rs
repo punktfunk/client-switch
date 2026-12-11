@@ -16,7 +16,7 @@ use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::session::audio::AudioStage;
 use crate::session::audio_out::{AudioOutSink, SyncCells};
 use crate::session::connect::ConnectParams;
-use crate::session::pump::{spawn_audio_feed, video_pump};
+use crate::session::pump::{spawn_audio_feed, Reformat, VideoPump};
 use crate::session::stage::{SinkConfig, VideoStage};
 use crate::session::StreamStats;
 
@@ -88,7 +88,7 @@ const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
 const ASK_POLL: Duration = Duration::from_millis(100);
 
 /// Opens the session's decoders: at the start, and on every format the host moves the stream to.
-pub(super) struct Opener {
+struct Opener {
     decoders: Arc<dyn VideoDecoders>,
     /// `CODEC_*` bits no decoder here opened, so an ask never sends the host back to one.
     excluded: u8,
@@ -100,11 +100,7 @@ impl Opener {
     /// A decoder for the stream's live format, whose wave healing core then tells the host. A
     /// refused open asks the host to stream on without that codec and opens the one it moves to;
     /// `Some` is then that codec's first frame.
-    pub(super) fn open(
-        &mut self,
-        client: &NativeClient,
-        stop: &AtomicBool,
-    ) -> Result<(Box<dyn VideoSink>, Option<Frame>)> {
+    fn open(&mut self, client: &NativeClient, stop: &AtomicBool) -> Result<(Box<dyn VideoSink>, Option<Frame>)> {
         let mut first = None;
         loop {
             let spec = spec_of(client, self.smoothing);
@@ -166,11 +162,12 @@ fn ask_other_codec(client: &NativeClient, excluded: u8, stop: &AtomicBool) -> Op
     None
 }
 
+/// Starts the video pump on `sink`; a new size or format reopens through `opener`.
 fn spawn_video_thread(
     client: &Arc<NativeClient>,
     sink: Box<dyn VideoSink>,
     first: Option<Frame>,
-    opener: Opener,
+    mut opener: Opener,
     stop: &Arc<AtomicBool>,
     stats: &Arc<StreamStats>,
     present_priority: pf_client_core::trust::PresentPriority,
@@ -187,7 +184,9 @@ fn spawn_video_thread(
         .name("pf-video-pump".into())
         .spawn(move || {
             let stage = VideoStage::new(sink, stats.clone(), &cfg);
-            video_pump(client, stage, first, opener, stop, stats, is_hdr);
+            let reopen = Box::new(move |client: &NativeClient, stop: &AtomicBool| opener.open(client, stop));
+            // No audio plane on this console: the port plays the audio.
+            VideoPump::new(client, stage, Reformat::Reopen(reopen), stats, is_hdr, false).run(first, &stop);
         })
         .context("spawn video thread")
 }

@@ -1,8 +1,8 @@
 //! The consoles' typed view of the shared settings document is `pf_console_app`'s
-//! ([`ConsoleSettings`]). What follows is the Switch's own: its smoothness rule, and the one row
-//! only this console has, kept in `extra` under an `nx.` prefix as `nx.handheld_gyro`.
+//! ([`ConsoleSettings`]). What follows is the Switch's own: the one row only this console has,
+//! kept in `extra` under an `nx.` prefix as `nx.handheld_gyro`.
 
-use pf_client_core::trust::{PresentPriority, Settings};
+use pf_client_core::trust::Settings;
 
 pub use pf_console_app::core::settings::*;
 
@@ -25,10 +25,6 @@ fn gyro_name(g: HandheldGyro) -> &'static str {
 
 /// The reads and writes only the Switch makes on the shared document.
 pub trait NxSettings {
-    /// The shared rule, but an Automatic smoothness buffer is one frame here, not two: on the
-    /// console one frame presents as many pictures as two, a refresh sooner. A picked buffer
-    /// stands.
-    fn nx_present_priority(&self) -> PresentPriority;
     /// The handheld gyro: the Joy-Con's when `key_file` ([`GYRO_CONTROLLER_KEY`]) is there,
     /// else [`HANDHELD_GYRO_KEY`]'s pick; an unknown name reads as the default.
     fn handheld_gyro(&self, key_file: bool) -> HandheldGyro;
@@ -36,14 +32,6 @@ pub trait NxSettings {
 }
 
 impl NxSettings for Settings {
-    fn nx_present_priority(&self) -> PresentPriority {
-        match self.present_priority() {
-            // The shared rule replaces a buffer it reads as Automatic.
-            PresentPriority::Smooth { buffer } if buffer != self.smooth_buffer => PresentPriority::Smooth { buffer: 1 },
-            shared => shared,
-        }
-    }
-
     fn handheld_gyro(&self, key_file: bool) -> HandheldGyro {
         if key_file {
             return HandheldGyro::Controller;
@@ -61,6 +49,9 @@ impl NxSettings for Settings {
 
 #[cfg(test)]
 mod tests {
+    use pf_client_core::trust::PresentPriority;
+    use pf_console_app::session::timeline::queued_present_priority;
+
     use super::*;
 
     #[test]
@@ -82,14 +73,14 @@ mod tests {
         s.present_priority = "smooth".into();
         for automatic in [0, 4] {
             s.smooth_buffer = automatic;
-            assert_eq!(s.nx_present_priority(), PresentPriority::Smooth { buffer: 1 });
+            assert_eq!(queued_present_priority(&s), PresentPriority::Smooth { buffer: 1 });
         }
         for buffer in 1..=3 {
             s.smooth_buffer = buffer;
-            assert_eq!(s.nx_present_priority(), PresentPriority::Smooth { buffer });
+            assert_eq!(queued_present_priority(&s), PresentPriority::Smooth { buffer });
         }
         s.present_priority = "latency".into();
         s.smooth_buffer = 0;
-        assert_eq!(s.nx_present_priority(), PresentPriority::Latency);
+        assert_eq!(queued_present_priority(&s), PresentPriority::Latency);
     }
 }
