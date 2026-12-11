@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use pf_nx_app::platform::{Clocks, Lifecycle, SocketCalls, SystemCalls, SystemEvent};
+use pf_console_app::platform::{Clocks, Lifecycle, SocketCalls, SystemCalls, SystemEvent};
 use pf_nx_sys::applet::{self, FocusState, HookEvent};
 use pf_nx_sys::{apm, clk, mem, pl, rt, set, socket, swkbd};
 
@@ -166,6 +166,10 @@ impl Lifecycle for NxLifecycle {
         })
     }
 
+    fn has_keyboard(&self) -> bool {
+        true
+    }
+
     fn keyboard(&mut self) -> Option<String> {
         match swkbd::ask("Text to type on the PC", "Send") {
             Ok(text) => Some(text),
@@ -196,7 +200,7 @@ impl Lifecycle for NxLifecycle {
     /// `__appExit`: back to hbl when the heap is clean, else through AM to HOME. HOME's close
     /// comes here from [`Lifecycle::poll_events`], not past the run loop's own flush.
     fn exit(&self) -> ! {
-        pf_nx_app::logger::flush();
+        pf_console_app::logger::flush();
         if let Some(level) = &self.level {
             level.restore();
         }

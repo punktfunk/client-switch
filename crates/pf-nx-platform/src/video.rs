@@ -18,12 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Result};
-use pf_nx_app::core::caps::VideoCaps;
-use pf_nx_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
-use pf_nx_app::platform::{StreamSpec, VideoDecoders};
+use pf_console_app::core::caps::VideoCaps;
+use pf_console_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
+use pf_console_app::platform::{StreamSpec, VideoDecoders};
 use pf_nx_sys::av;
 use pf_nx_vk::{Check, GpuDevice, InPlace, Nv12Upload, StagingPlanes, TiledSurface, VideoSlot};
 use punktfunk_core::quic;
+use punktfunk_core::reanchor::DecoderClass;
 
 /// How often the lane logs where a picture's time went: the `stats:` line's cadence.
 const TIMING_WINDOW: Duration = Duration::from_secs(10);
@@ -592,6 +593,10 @@ impl VideoSink for NxSink {
             partial_au: false,
             flush: false,
             intra_only: false,
+            holds_pts: false,
+            plane_paced: false,
+            decoder_class: DecoderClass::Strict,
+            wave_heals: false,
         }
     }
 

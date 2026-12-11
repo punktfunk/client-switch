@@ -2,7 +2,7 @@
 //! mode's size when the console docks or undocks.
 
 use anyhow::Result;
-use pf_nx_app::platform::{Display, Fit, FrameReport, OperationMode, Refresh, Rgba};
+use pf_console_app::platform::{Display, Fit, FrameReport, OperationMode, Refresh, Rgba};
 use pf_nx_vk::Presenter;
 
 pub struct NvkDisplay {

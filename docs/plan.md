@@ -89,13 +89,13 @@ and so goes through the wrapped `threadCreate` (D3); priorities are libnx's. Thr
 named from inside themselves (a PS5 trap worth keeping), and `available_parallelism` is
 unsupported on Horizon — the tokio worker count is a constant.
 
-### 2.2 The seams (`pf-nx-app::platform`, copied from `pf-ps5-app`)
+### 2.2 The seams (`pf_console_app::platform`, copied from `pf-ps5-app`)
 
 `Display` (size, ui_size, refresh, `frame(&mut dyn FnMut(&Canvas))`, `set_stream(on, Fit)`,
 `read_back`), `VideoDecoders` (`caps`, `open(&StreamSpec) -> Box<dyn VideoSink>`), `AudioOut`,
 `Pads`, `Storage`, `Lifecycle`, `DeviceInfo`. Two additions for this console: `Display::mode()`
 returns the operation mode (handheld/docked) and `Lifecycle` carries the applet hooks (operation
-mode, focus, sleep). The contract tests in `tests/seams.rs` are the spec; `fake` implements all.
+mode, focus, sleep). The contract tests in the crate's `tests/seams.rs` are the spec; `fake` implements all.
 
 ## 3. The three hard problems
 

@@ -110,7 +110,7 @@ The archives live in the `pf-nx-toolchains` Docker volume.
 
 | Path | What |
 | --- | --- |
-| `crates/pf-nx-app` | The app: sessions, the console UI, services, and the platform seams with fakes |
+| `crates/pf-nx-app` | The title's version, build id and notices, and the stored-data tests |
 | `crates/pf-nx-platform` | The console's implementation of those seams |
 | `crates/pf-nx-host` | The same seams on a developer machine |
 | `crates/pf-nx-vk` | Vulkan device, presenter and the NV12 upload |
