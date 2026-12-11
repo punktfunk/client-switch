@@ -22,13 +22,6 @@ mio = { path = "toolchain/patches/mio" }
 quinn-udp = { path = "toolchain/patches/quinn-udp" }
 tokio = { path = "toolchain/patches/tokio" }
 
-# The monorepo's crates come from a local snapshot in .pf-branch/ (a git archive of the main repo's
-# branch), until a rev pin replaces it. Its pyrowave-sys is the Horizon leg
-# (toolchain/patches/pyrowave-sys/LEG.md).
+# The monorepo's PyroWave C API, built for Horizon too (toolchain/patches/pyrowave-sys/LEG.md).
 [patch."https://git.unom.io/unom/punktfunk"]
-punktfunk-core = { path = ".pf-branch/crates/core/punktfunk-core" }
-pf-client-core = { path = ".pf-branch/crates/client/pf-client-core" }
-pf-console-ui = { path = ".pf-branch/crates/client/pf-console-ui" }
-pf-client-video = { path = ".pf-branch/crates/client/pf-client-video" }
-pf-l10n = { path = ".pf-branch/l10n" }
-pyrowave-sys = { path = ".pf-branch/crates/codec/pyrowave-sys" }
+pyrowave-sys = { path = "toolchain/patches/pyrowave-sys" }
