@@ -33,6 +33,7 @@ use crate::services::screens;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared, ExitAction};
 use crate::services::{budget, wol};
+use crate::session::probe;
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; this `SoC` probes sequentially on one thread rather than in parallel, so the sweep
@@ -1266,9 +1267,9 @@ impl Service {
             .ok();
     }
 
-    /// Measure the path to one host and report phases. Shell has already raised takeover.
-    /// Only a dial pinned to a paired record here offers the ML-DSA-87 identity: that record
-    /// keeps what the host answers, which comes back over [`Self::pins_tx`].
+    /// Measure the path to one host on core's ramp and report phases. Shell has already raised
+    /// takeover. Only a dial pinned to a paired record here offers the ML-DSA-87 identity: that
+    /// record keeps what the host answers, which comes back over [`Self::pins_tx`].
     fn speed_test(&self, key: String, addr: String, port: u16, fp_hex: &str, host_name: String) {
         let identity = self.identity.clone();
         let pin = shared::parse_fp(fp_hex);
@@ -1286,46 +1287,25 @@ impl Service {
             .spawn(move || {
                 // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
                 console.advance_speed(&key, SpeedPhase::Measuring);
-                let keep = |news| {
-                    if let Some(name) = pin {
-                        let _ = pins.send((name, news));
-                    }
-                };
-                let probe = pq.map_err(anyhow::Error::from).and_then(|pq| {
-                    crate::session::probe::run_speed_probe(&addr, port, identity, pin, pq, keep, |o| {
-                        console.advance_speed(
-                            &key,
-                            SpeedPhase::Progress {
-                                kbps: o.throughput_kbps,
-                            },
-                        )
-                    })
-                });
-                match probe {
-                    Ok(r) => {
-                        let kbps = r.outcome.throughput_kbps;
-                        tracing::info!(
-                            "console: speed test on {host_name} — {kbps} kbps, {:.1}% loss (confirmed={})",
-                            r.outcome.loss_pct,
-                            r.confirmed,
-                        );
-                        console.advance_speed(
-                            &key,
-                            SpeedPhase::Done {
-                                throughput_kbps: kbps,
-                                wall: false,
-                                clean: None,
-                                recommended_kbps: crate::core::model::recommended_bitrate_kbps(kbps),
-                                findings: Vec::new(),
-                            },
-                        );
-                    }
+                let dialed = pq
+                    .map_err(anyhow::Error::from)
+                    .and_then(|pq| probe::dial_speed_probe(&addr, port, identity, pin, pq, 0, budget::SPEED_TEST));
+                let client = match dialed {
+                    Ok(client) => client,
                     Err(e) => {
                         tracing::warn!("console: speed test on {host_name} failed: {e:#}");
                         let why = crate::core::errors::friendly(&e, pf_l10n::client::speedtest_start_failed());
                         console.advance_speed(&key, SpeedPhase::Failed(why));
+                        return;
                     }
+                };
+                if let (Some(name), Some(news)) = (pin, client.pq_pin) {
+                    let _ = pins.send((name, news));
                 }
+                let phase = probe::run_speed_probe(&client, |kbps| {
+                    console.advance_speed(&key, SpeedPhase::Progress { kbps });
+                });
+                console.advance_speed(&key, phase);
             })
             .ok();
     }

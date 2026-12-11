@@ -6,13 +6,13 @@
 //! second thread into `audio_out`'s ring, which a third drains into the console's port.
 //!
 //! Split by phase: `connect` runs the handshake, `pipeline` builds the decode path, `pump`
-//! keeps it fed, and `probe` holds the handshake-only connections (pairing, speed test).
+//! keeps it fed, and `probe` holds the speed test's session, which streams nothing.
 pub mod audio;
 pub mod audio_out;
 mod connect;
 mod pipeline;
-pub mod probe;
 
+pub use pf_console_app::session::probe;
 use pf_console_app::session::{pump, stage};
 
 pub use connect::{connect, ConnectAttempt, ConnectParams, Connected, InputSender};
