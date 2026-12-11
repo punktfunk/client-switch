@@ -40,6 +40,8 @@ members = [
     "crates/pf-nx-app",
     "crates/pf-nx-probe",
 ]
+# A local snapshot of the main repo; see .cargo/config.toml.
+exclude = [".pf-branch"]
 
 [workspace.package]
 edition = "2021"
@@ -65,6 +67,8 @@ pf-l10n = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fb
 # No `pyrowave` here: pf-nx-vk's own feature turns the lane on (plan D14), so a default build
 # compiles none of the wavelet decoder for the console.
 pf-client-video = { git = "https://git.unom.io/unom/punktfunk", rev = "f6273002cd8b0d1fbadf9536a86f3cd0ac322068", default-features = false }
+# The six files the consoles share; the snapshot carries them until the main repo is pinned.
+pf-console-app = { path = ".pf-branch/crates/client/pf-console-app" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
