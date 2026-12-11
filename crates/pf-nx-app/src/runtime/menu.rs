@@ -17,9 +17,13 @@ use crate::core::model::GamepadType;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::core::settings::ConsoleSettings;
 use crate::platform::{PadKind, PadSample};
+use crate::services::discovery::Discovery;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, StateWriter};
-use crate::ui::Service;
+use crate::ui::{Browse, Client, Service};
+
+/// The notices `build.rs` writes beside the crate, compiled in deflated: the NRO ships no copy.
+const NOTICES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate"));
 
 /// The console's output as a stream mode, for a "Native" pick.
 pub(super) fn native_mode(app: &App) -> Mode {
@@ -38,7 +42,13 @@ pub(super) fn run(app: &mut App, notice: Option<String>) -> Result<UiOutcome> {
     let writer = Arc::new(StateWriter::spawn(state.clone()));
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
-    let mut service = Service::new(handles.clone(), store.clone(), app.identity.clone());
+    let client = Client {
+        build: format!("punktfunk-switch {}", crate::core::build_id()),
+        notices: NOTICES,
+        video_caps: 0,
+        browse: Discovery::start().map(|d| Box::new(d) as Box<dyn Browse>),
+    };
+    let mut service = Service::new(handles.clone(), store.clone(), app.identity.clone(), client);
     let caps = crate::core::caps::video_caps();
     let opts = ConsoleOptions {
         device: Device {
@@ -145,7 +155,7 @@ pub(super) fn run(app: &mut App, notice: Option<String>) -> Result<UiOutcome> {
             batch.insert(0, scripted);
         }
         menu_out.clear();
-        if let Some(state) = menu_pads.poll(&batch, service.pad_test, Instant::now(), &mut menu_out) {
+        if let Some(state) = menu_pads.poll(&batch, service.pad_test(), Instant::now(), &mut menu_out) {
             handles.console.set_pad_test(state);
         }
         for ev in menu_out.drain(..) {
