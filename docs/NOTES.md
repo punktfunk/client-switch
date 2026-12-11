@@ -39,7 +39,7 @@ What builds, and how; nothing here has run on a console.
 - `scripts/build-skia.sh [raster|vulkan]` (`task skia`) compiles Skia with devkitA64's G++
   through skia-bindings' offline build and writes the archive cargo-nx.sh's `SKIA_BINARIES_URL`
   names (docs/pins.md). `check -p skia-safe` takes the `vulkan` one: a `-p` outside the workspace
-  unifies pf-nx-platform's `skia-vulkan` in. `check -p pf-nx-app` takes `raster`.
+  unifies pf-nx-platform's `skia-vulkan` in.
 - devkitA64 defines no `__unix__`, so Skia took its Mac branch; `toolchain/skia/horizon.patch`
   names the platform in gn, where skia-bindings reads its defines. It also gives the console
   Skia's stdio log port, and zlib its portable C path: zlib's gn asserts on an unknown ARM OS.

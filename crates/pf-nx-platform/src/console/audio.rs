@@ -2,7 +2,7 @@
 //! (plan D8). A write blocks while every buffer is queued, which paces the audio thread.
 
 use anyhow::{ensure, Result};
-use pf_nx_app::platform::{AudioOut, AudioPort};
+use pf_console_app::platform::{AudioOut, AudioPort};
 use pf_nx_sys::audout;
 
 /// One 5 ms Opus frame at 48 kHz.

@@ -7,7 +7,7 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 
-use pf_nx_app::platform::{Display, Fit, StreamSpec, VideoE2e};
+use pf_console_app::platform::{Display, Fit, StreamSpec, VideoE2e};
 use pf_nx_vk::in_place::block_linear;
 use pf_nx_vk::{Check, GpuDevice, InPlace, Nv12Upload, Presenter, Target, TiledSurface, VideoSlot};
 use punktfunk_core::quic;

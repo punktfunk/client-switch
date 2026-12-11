@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use pf_nx_app::platform::{Clocks, Lifecycle, SocketCalls, SystemCalls, SystemEvent};
+use pf_console_app::platform::{Clocks, Lifecycle, SocketCalls, SystemCalls, SystemEvent};
 use pf_nx_sys::applet::{self, FocusState, HookEvent};
 use pf_nx_sys::{apm, clk, mem, pl, rt, set, socket, swkbd};
 
@@ -164,6 +164,10 @@ impl Lifecycle for NxLifecycle {
             sends: c.sends,
             send_tos: c.send_tos,
         })
+    }
+
+    fn has_keyboard(&self) -> bool {
+        true
     }
 
     fn keyboard(&mut self) -> Option<String> {

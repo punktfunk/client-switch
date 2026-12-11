@@ -15,8 +15,9 @@ use anyhow::{bail, Result};
 use ash::vk::{self, Handle as _};
 use pf_client_video::video_color::ColorDesc;
 use pf_client_video::video_pyrowave::PyroWaveDecoder;
-use pf_nx_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
-use pf_nx_app::platform::StreamSpec;
+use pf_console_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
+use pf_console_app::platform::StreamSpec;
+use punktfunk_core::reanchor::DecoderClass;
 
 use crate::device::GpuDevice;
 use crate::picture::{Picture, Planes, VideoSlot};
@@ -153,7 +154,7 @@ struct PyroSink {
     decoder: Mutex<(PyroWaveDecoder, Timing)>,
     slot: Arc<VideoSlot>,
     hud: Arc<punktfunk_core::hud::Stats>,
-    e2e: pf_nx_app::platform::VideoE2e,
+    e2e: pf_console_app::platform::VideoE2e,
     started: Instant,
 }
 
@@ -168,6 +169,10 @@ impl VideoSink for PyroSink {
             partial_au: false,
             flush: false,
             intra_only: true,
+            holds_pts: false,
+            plane_paced: false,
+            decoder_class: DecoderClass::Strict,
+            wave_heals: false,
         }
     }
 

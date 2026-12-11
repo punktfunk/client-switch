@@ -17,12 +17,12 @@ fn main() {
             pf_nx_platform::platform(DisplayKind::Fb)
         })
         .expect("framebuffer platform");
-    pf_nx_app::run(platform)
+    pf_console_app::run(platform)
 }
 
 #[cfg(not(target_os = "horizon"))]
 fn main() -> anyhow::Result<()> {
     let opts = pf_nx_host::Options::from_env();
     let platform = pf_nx_host::platform(&opts)?;
-    pf_nx_app::run(platform)
+    pf_console_app::run(platform)
 }

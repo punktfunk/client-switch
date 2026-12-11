@@ -20,7 +20,7 @@ use std::time::Instant;
 use anyhow::{ensure, Context, Result};
 use ash::vk;
 use pf_client_video::video_color::ColorDesc;
-use pf_nx_app::platform::StreamSpec;
+use pf_console_app::platform::StreamSpec;
 
 use crate::device::GpuDevice;
 use crate::picture::{Picture, Planes, VideoSlot};
@@ -216,7 +216,7 @@ pub struct InPlace {
     slot: Arc<VideoSlot>,
     color: ColorDesc,
     hud: Arc<punktfunk_core::hud::Stats>,
-    e2e: pf_nx_app::platform::VideoE2e,
+    e2e: pf_console_app::platform::VideoE2e,
     host: ash::ext::external_memory_host::Device,
     /// Oldest first.
     imports: Vec<Arc<Import>>,

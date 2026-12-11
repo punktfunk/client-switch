@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context, Result};
 use ash::vk;
 use pf_client_video::video_color::ColorDesc;
-use pf_nx_app::platform::StreamSpec;
+use pf_console_app::platform::StreamSpec;
 
 use crate::device::GpuDevice;
 use crate::timer::GpuTimer;
@@ -66,7 +66,7 @@ pub struct Picture {
     /// The session's overlay figures, where the display stage is noted.
     pub hud: Option<Arc<punktfunk_core::hud::Stats>>,
     /// Where the presenter leaves the capture-to-glass time for the audio's A/V sync.
-    pub e2e: Option<pf_nx_app::platform::VideoE2e>,
+    pub e2e: Option<pf_console_app::platform::VideoE2e>,
     /// Keeps the planes' images and memory alive.
     pub hold: Box<dyn std::any::Any + Send + Sync>,
 }
@@ -499,7 +499,7 @@ pub struct Nv12Upload {
     stride: usize,
     color: ColorDesc,
     hud: Arc<punktfunk_core::hud::Stats>,
-    e2e: pf_nx_app::platform::VideoE2e,
+    e2e: pf_console_app::platform::VideoE2e,
     planes: Vec<Arc<PlaneSet>>,
     pool: vk::CommandPool,
     staging: Vec<Staging>,

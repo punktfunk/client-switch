@@ -23,7 +23,7 @@ ash.workspace = true
 skia-safe.workspace = true
 punktfunk-core.workspace = true
 pf-client-video.workspace = true
-pf-nx-app = { path = "../pf-nx-app" }
+pf-console-app.workspace = true
 
 # The lavapipe tests load the system's Vulkan loader.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
