@@ -1156,7 +1156,6 @@ dependencies = [
  "anyhow",
  "image",
  "miniz_oxide 0.8.9",
- "opus",
  "pf-client-core",
  "pf-console-app",
  "pf-console-ui",
