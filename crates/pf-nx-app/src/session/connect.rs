@@ -139,6 +139,7 @@ fn codec_bit(pref: CodecPref) -> u8 {
         CodecPref::PyroWave => quic::CODEC_PYROWAVE,
         CodecPref::H264 => quic::CODEC_H264,
         CodecPref::Hevc => quic::CODEC_HEVC,
+        CodecPref::Av1 => quic::CODEC_AV1,
     }
 }
 

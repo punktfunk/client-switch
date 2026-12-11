@@ -1,11 +1,12 @@
-//! This client's typed view of the shared settings document (`pf_client_core::trust::Settings`),
-//! the one settings type it stores and edits. Every row here is a shared field but one: a row
-//! only the console has lives in `extra` under an `nx.` prefix, and `nx.handheld_gyro` does.
+//! The consoles' typed view of the shared settings document is `pf_console_app`'s
+//! ([`ConsoleSettings`]). What follows is the Switch's own: its smoothness rule, and the one row
+//! only this console has, kept in `extra` under an `nx.` prefix as `nx.handheld_gyro`.
 
 use pf_client_core::trust::{PresentPriority, Settings};
-use punktfunk_core::config::GamepadPref;
 
-use crate::core::model::{CodecPref, GamepadType, HandheldGyro};
+pub use pf_console_app::core::settings::*;
+
+use crate::core::model::HandheldGyro;
 
 /// The console-only row picking the handheld gyro: `"console"` (the default) or `"controller"`.
 /// No screen sets it yet; the shared settings screen is to grow a row writing these names.
@@ -22,45 +23,16 @@ fn gyro_name(g: HandheldGyro) -> &'static str {
     }
 }
 
-/// This client's codec pick as punktfunk's wire name, and back.
-fn shared_codec(c: CodecPref) -> &'static str {
-    match c {
-        CodecPref::Auto => "auto",
-        CodecPref::PyroWave => "pyrowave",
-        CodecPref::H264 => "h264",
-        CodecPref::Hevc => "hevc",
-    }
-}
-
-fn local_codec(name: &str) -> CodecPref {
-    match name {
-        "pyrowave" => CodecPref::PyroWave,
-        "h264" => CodecPref::H264,
-        "hevc" => CodecPref::Hevc,
-        // "av1" too: the console cannot decode it, so it reads as the host's choice.
-        _ => CodecPref::Auto,
-    }
-}
-
-/// The typed reads and writes this client makes on the shared document.
+/// The reads and writes only the Switch makes on the shared document.
 pub trait NxSettings {
     /// The shared rule, but an Automatic smoothness buffer is one frame here, not two: on the
     /// console one frame presents as many pictures as two, a refresh sooner. A picked buffer
     /// stands.
     fn nx_present_priority(&self) -> PresentPriority;
-    fn codec_pref(&self) -> CodecPref;
-    fn set_codec_pref(&mut self, codec: CodecPref);
-    fn gamepad_type(&self) -> GamepadType;
-    fn set_gamepad_type(&mut self, kind: GamepadType);
     /// The handheld gyro: the Joy-Con's when `key_file` ([`GYRO_CONTROLLER_KEY`]) is there,
     /// else [`HANDHELD_GYRO_KEY`]'s pick; an unknown name reads as the default.
     fn handheld_gyro(&self, key_file: bool) -> HandheldGyro;
     fn set_handheld_gyro(&mut self, gyro: HandheldGyro);
-    /// Normalise to what this console can present (`core::caps`). Called on load and on every
-    /// launch's resolved settings, so a profile override cannot put an unpresentable pick on
-    /// the wire. HDR stays as the player set it: the display can change between launches, and
-    /// `session::connect` asks for HDR only when the caps carry it.
-    fn clamp_to_caps(&mut self);
 }
 
 impl NxSettings for Settings {
@@ -70,24 +42,6 @@ impl NxSettings for Settings {
             PresentPriority::Smooth { buffer } if buffer != self.smooth_buffer => PresentPriority::Smooth { buffer: 1 },
             shared => shared,
         }
-    }
-
-    fn codec_pref(&self) -> CodecPref {
-        local_codec(&self.codec)
-    }
-
-    fn set_codec_pref(&mut self, codec: CodecPref) {
-        self.codec = shared_codec(codec).to_string();
-    }
-
-    fn gamepad_type(&self) -> GamepadType {
-        GamepadPref::from_name(&self.gamepad)
-            .and_then(GamepadType::from_core)
-            .unwrap_or_default()
-    }
-
-    fn set_gamepad_type(&mut self, kind: GamepadType) {
-        self.gamepad = kind.to_core().as_str().to_string();
     }
 
     fn handheld_gyro(&self, key_file: bool) -> HandheldGyro {
@@ -103,47 +57,11 @@ impl NxSettings for Settings {
     fn set_handheld_gyro(&mut self, gyro: HandheldGyro) {
         self.extra.insert(HANDHELD_GYRO_KEY.into(), gyro_name(gyro).into());
     }
-
-    fn clamp_to_caps(&mut self) {
-        let caps = crate::core::caps::video_caps();
-        let codecs = caps.codec_prefs();
-        let codec = self.codec_pref();
-        if !codecs.contains(&codec) {
-            if let Some(&first) = codecs.first() {
-                tracing::info!("settings: {codec:?} isn't decodable here — using {first:?}");
-                self.set_codec_pref(first);
-            }
-        }
-        if self.audio_channels > caps.max_channels {
-            tracing::info!(
-                "settings: {} audio channels is more than this console plays ({}) — clamping",
-                self.audio_channels,
-                caps.max_channels,
-            );
-            self.audio_channels = caps.max_channels;
-        }
-    }
-}
-
-/// The document a fresh install starts from.
-pub fn default_document() -> Settings {
-    Settings::default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rows_round_trip_through_the_shared_names() {
-        let mut s = default_document();
-        s.set_codec_pref(CodecPref::Hevc);
-        s.set_gamepad_type(GamepadType::JoyConPair);
-        assert_eq!(s.codec, "hevc");
-        let back: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
-        assert_eq!(back.codec_pref(), CodecPref::Hevc);
-        assert_eq!(back.gamepad_type(), GamepadType::JoyConPair);
-    }
 
     #[test]
     fn the_handheld_gyro_is_the_console_unless_picked_or_keyed() {
@@ -173,17 +91,5 @@ mod tests {
         s.present_priority = "latency".into();
         s.smooth_buffer = 0;
         assert_eq!(s.nx_present_priority(), PresentPriority::Latency);
-    }
-
-    #[test]
-    fn clamp_keeps_hdr_and_narrows_channels() {
-        let mut s = default_document();
-        s.hdr_enabled = true;
-        s.audio_channels = 8;
-        s.codec = "av1".into();
-        s.clamp_to_caps();
-        assert!(s.hdr_enabled);
-        assert_eq!(s.audio_channels, 2);
-        assert_eq!(s.codec_pref(), CodecPref::Auto);
     }
 }

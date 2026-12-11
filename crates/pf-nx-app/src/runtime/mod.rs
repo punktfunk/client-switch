@@ -174,7 +174,12 @@ fn set_abr_env(max_mbps: u32) {
 
 /// Runs the title until the player leaves it. Never returns.
 pub fn run(platform: Platform) -> ! {
-    crate::services::paths::install(platform.storage.data_dir());
+    crate::services::paths::install(crate::services::paths::AppFacts {
+        dir: platform.storage.data_dir().to_path_buf(),
+        version: crate::core::VERSION,
+        caps: platform.video.caps(),
+        defaults: store::Settings::default(),
+    });
     let marker = std::fs::read_to_string(crate::services::paths::app_dir().join(CEILING_MARKER)).ok();
     let pinned = marker.as_deref().and_then(marker_mbps);
     let max_mbps = pinned.unwrap_or(bitrate_max_kbps(platform.video.caps().pyrowave) / 1_000);
@@ -215,7 +220,6 @@ pub fn run(platform: Platform) -> ! {
         (pinned, _) => tracing::info!(max_mbps, from_marker = pinned.is_some(), "automatic bitrate ceiling"),
     }
     punktfunk_core::client::set_client_label(&client_label(&device));
-    crate::core::caps::install(video.caps());
     // ureq's agents resolve their provider from the process default and panic without one.
     punktfunk_core::tls::install_default_provider();
     let mut app = App {

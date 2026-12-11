@@ -9,7 +9,7 @@ use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
 
 use crate::core::model::{ConnectTarget, Persisted};
-use crate::core::settings::NxSettings;
+use crate::core::settings::{ConsoleSettings, NxSettings};
 use crate::platform::PadKind;
 use crate::services::power::ExitPlan;
 use crate::services::store::console::ConsoleStore;
@@ -175,6 +175,7 @@ pub(super) fn start(
     let state = store.snapshot();
     let mut settings = shared::launch_settings(
         &state,
+        &want.fp_hex,
         &want.addr,
         want.port,
         want.launch.as_deref(),
@@ -202,13 +203,10 @@ pub(super) fn start(
     Ok((handle, target, settings))
 }
 
-/// What a launch dials: the pin of the record at its address, else the one the shell sent, and
-/// the ML-DSA-87 pin of the record that pin names.
+/// What a launch dials: the pin of the record the shell's row names ([`shared::resolve`]), else
+/// the one the shell sent, and the ML-DSA-87 pin of the record that pin names.
 fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
-    let known = state
-        .known_hosts
-        .iter()
-        .find(|h| h.addr == want.addr && h.port == want.port);
+    let known = shared::resolve(&state.known_hosts, &want.fp_hex, &want.addr, want.port).map(|i| &state.known_hosts[i]);
     let fingerprint = known
         .and_then(crate::core::model::KnownHost::fingerprint)
         .or_else(|| shared::parse_fp(&want.fp_hex))
@@ -221,6 +219,7 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         profile: want.profile,
         pq: state.pq_of(&fingerprint),
         saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
+        overrides: None,
     })
 }
 

@@ -16,11 +16,12 @@ use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{self, AddedAddr, PresentPriority, StatsVerbosity};
 
-use super::{load, load_or_create_identity, load_or_create_pq_identity, read, save, Settings};
+use crate::core::caps::VideoCaps;
 use crate::core::model::{CodecPref, ExitAction, GamepadType, HandheldGyro, KnownHost, Persisted};
-use crate::core::settings::NxSettings;
+use crate::core::settings::{ConsoleSettings, NxSettings};
 use crate::core::VERSION;
-use crate::services::paths;
+use crate::services::paths::{self, AppFacts};
+use crate::services::store::{load, load_or_create_identity, load_or_create_pq_identity, save, Settings};
 
 const SAVED: &str = include_str!("fixtures/settings.json");
 const WITH_ADDED_ADDRESSES: &str = include_str!("fixtures/settings-added-addresses.json");
@@ -61,7 +62,12 @@ impl AppFolder {
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = DIR.get_or_init(|| {
             let dir = std::env::temp_dir().join(format!("pf-nx-stored-data-{}", std::process::id()));
-            paths::install(&dir);
+            paths::install(AppFacts {
+                dir: dir.clone(),
+                version: VERSION,
+                caps: VideoCaps::SWITCH,
+                defaults: Settings::default(),
+            });
             dir
         });
         assert_eq!(&paths::app_dir(), dir, "another test set the app folder first");
@@ -183,8 +189,10 @@ fn document() -> Persisted {
         settings: settings(),
         known_hosts: vec![desk()],
         selected_host: Some(("192.168.1.20".into(), PORT)),
+        last_host_key: None,
         version: Some("1.4.0".into()),
         profiles: vec![couch_profile()],
+        mouse_mode_migrated: false,
     }
 }
 
@@ -204,6 +212,11 @@ fn given_addresses() -> Vec<AddedAddr> {
 fn with_given_addresses(mut document: Persisted) -> Persisted {
     document.known_hosts[0].added_addrs = given_addresses();
     document
+}
+
+/// The document at `path` as it parses, read beside the store rather than through it.
+fn read(path: &std::path::Path) -> (Option<Persisted>, bool) {
+    (serde_json::from_slice(&std::fs::read(path).unwrap()).ok(), true)
 }
 
 fn version_line(version: &str) -> String {

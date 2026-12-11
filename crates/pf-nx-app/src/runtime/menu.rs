@@ -15,7 +15,7 @@ use super::pads::{resolve_kind, MenuPads};
 use super::{testrun, App, UiOutcome, SUSPENDED};
 use crate::core::model::GamepadType;
 use crate::core::perf::{ArtSnapshot, Perf};
-use crate::core::settings::NxSettings;
+use crate::core::settings::ConsoleSettings;
 use crate::platform::{PadKind, PadSample};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, StateWriter};

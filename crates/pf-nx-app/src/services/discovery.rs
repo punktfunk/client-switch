@@ -27,23 +27,24 @@ pub struct DiscoveredHost {
 }
 
 /// Trims an advertised OS chain to something bounded and predictable: lowercase, at most five
-/// tokens of 32 characters, nothing outside [`paths::is_asset_char`]'s charset. Nothing
+/// tokens of 32 characters, nothing outside [`is_asset_char`]'s charset. Nothing
 /// downstream trusts a host's strings, and this one is matched against packaged mark names.
 fn sanitize_os(raw: &str) -> String {
     raw.to_lowercase()
         .split('/')
         .filter_map(|token| {
-            let token: String = token
-                .chars()
-                .filter(|c| crate::services::paths::is_asset_char(*c))
-                .take(32)
-                .collect();
+            let token: String = token.chars().filter(|c| is_asset_char(*c)).take(32).collect();
             // A token of dots alone names nothing (and was once a path segment).
             (!token.is_empty() && token.bytes().any(|b| b != b'.')).then_some(token)
         })
         .take(5)
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// The one charset every packaged asset name and every mDNS-advertised OS token is held to.
+fn is_asset_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 
 /// The advert's TXT fields as the record keeps them: management port, wake MACs, OS chain.

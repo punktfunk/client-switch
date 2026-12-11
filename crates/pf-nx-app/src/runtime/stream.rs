@@ -30,7 +30,7 @@ use super::touch::{Screen, TouchRouter};
 use super::{App, StreamOutcome};
 use crate::core::model::GamepadType;
 use crate::core::perf::Uplink;
-use crate::core::settings::{NxSettings, GYRO_CONTROLLER_KEY};
+use crate::core::settings::{ConsoleSettings, NxSettings, GYRO_CONTROLLER_KEY};
 use crate::platform::{Fit, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
 use crate::services::paths;
 use crate::session::{Connected, InputSender};
@@ -344,7 +344,7 @@ fn redial(
     }
     let (connected, pin) = pending.join();
     if let Some(pin) = pin {
-        crate::services::store::keep_pq_pin(&target.fingerprint, pin);
+        crate::services::store::keep_pq_pin(target.fingerprint, pin);
         target.pq = Some(pin);
     }
     connected.inspect_err(|e| tracing::warn!("redial: {e:#}")).ok()
@@ -666,7 +666,7 @@ fn take_ring_commands(
             RingCommand::CycleStats => hud.cycle(),
             RingCommand::CyclePadMouse => toggle_pad_mouse(client),
             // Only the slot steps here; the pad is re-plugged when the dial closes.
-            RingCommand::CyclePadType => *pad_type = pad_type.next_on_dial(),
+            RingCommand::CyclePadType => *pad_type = crate::core::model::nx_next_on_dial(*pad_type),
             // Touch is the screen's one model so far: nothing to step to.
             RingCommand::CycleTouchMode => {}
             // Shown once the dial's close has gone out to the input thread.

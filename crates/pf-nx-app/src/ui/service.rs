@@ -85,8 +85,9 @@ fn chip(p: &pf_client_core::presets::StreamPreset) -> pf_console_ui::PresetChip 
 struct SweepTarget {
     key: String,
     addr: String,
-    /// A paired host's other addresses, asked in order when `addr` is silent: the ones the
-    /// player gave it, each at its own port, then the ones it left, at the host's port.
+    /// A paired host's other addresses, asked in order when `addr` is silent: where an advert
+    /// with its pin comes from, the ones the player gave it, each at its own port, then the
+    /// ones it left, at the host's port. It moves only where its own certificate answers.
     others: Vec<(String, u16)>,
     port: u16,
     mgmt: u16,
@@ -216,7 +217,6 @@ impl Service {
             self.rows_dirty = true;
             self.discovered
                 .retain(|d| !(d.addr == host.addr && d.port == host.port));
-            self.follow_moved_host(&host);
             self.discovered.push(host);
         }
         self.drain_sweep();
@@ -814,14 +814,13 @@ impl Service {
         Ok(())
     }
 
-    /// Save a host this console just paired with, returning its row key. The record takes the
-    /// pairing's ML-DSA-87 pin, or loses an old one when the pairing answered none: a pairing
-    /// starts the pin over.
+    /// Save a host this console just paired with by the shared host list's rule
+    /// ([`store::upsert_paired`]), returning its row key. The record takes the pairing's
+    /// ML-DSA-87 pin, or loses an old one when the pairing answered none: a pairing starts the
+    /// pin over.
     fn remember_paired(&mut self, outcome: PairOutcome, paired: PairedHost) -> String {
         let key = shared::host_key(&shared::hex(paired.host), &outcome.addr, outcome.port);
         self.store.edit(|state| {
-            // Only reaches a genuinely new host — `upsert_known_host` keeps an existing
-            // record's bindings and collections.
             let mut record = KnownHost {
                 shared: pf_client_core::trust::KnownHost {
                     name: outcome.name,
@@ -835,11 +834,11 @@ impl Service {
                 ..KnownHost::default()
             };
             record.set_fingerprint(paired.host);
-            if let Some(fresh) = store::upsert_known_host(&mut state.known_hosts, record) {
+            record.set_pq(paired.pq);
+            // Only a host new to this console is seeded; a saved one keeps its bindings.
+            if let Some(fresh) = store::upsert_paired(&mut state.known_hosts, record) {
                 store::seed_new_host_profiles(fresh, &mut state.profiles);
             }
-            // Every record of the host: a pairing starts its pin over.
-            state.keep_pq_pin(&paired.host, paired.pq);
             true
         });
         // It answered a handshake a moment ago, so the pip should not wait for the next sweep.
@@ -923,42 +922,6 @@ impl Service {
         }
     }
 
-    /// Moves a saved host to the address its advert now comes from, by its pinned fingerprint.
-    fn follow_moved_host(&mut self, advert: &DiscoveredHost) {
-        let discovered = &self.discovered;
-        let advertised = |addr: &str, port: u16| discovered.iter().any(|d| (d.addr.as_str(), d.port) == (addr, port));
-        let moved = self.store.edit(|state| {
-            let moved = store::follow_moved_host(
-                &mut state.known_hosts,
-                &advert.fp_hex,
-                &advert.addr,
-                advert.port,
-                advertised,
-            );
-            // A selection on the old address names a record that is no longer there.
-            if moved
-                && state
-                    .selected_host
-                    .as_ref()
-                    .is_some_and(|(h, p)| !state.known_hosts.iter().any(|k| k.addr == *h && k.port == *p))
-            {
-                state.selected_host = None;
-            }
-            moved
-        });
-        if moved {
-            tracing::info!(
-                "console: {} now answers at {}:{}",
-                advert.name,
-                advert.addr,
-                advert.port
-            );
-            self.last_sweep = None;
-            self.store
-                .with(|s| crate::services::art::reconcile_host_caches(&s.known_hosts));
-        }
-    }
-
     /// One edit of a saved host's Addresses list, by `f`, which says whether the record changed.
     fn edit_addresses(&mut self, key: &str, f: impl FnOnce(&mut KnownHost) -> bool) {
         let edited = self
@@ -1020,8 +983,13 @@ impl Service {
                     key,
                     addr: h.addr.clone(),
                     others: if h.is_paired() {
+                        let advert = (self.discovered.iter())
+                            .filter(|d| trust::same_pin(&h.fp_hex, &d.fp_hex) == Some(true))
+                            .filter(|d| (d.addr.as_str(), d.port) != (h.addr.as_str(), h.port))
+                            .map(|d| (d.addr.clone(), d.port));
                         let given = h.added_addrs.iter().map(|a| (a.addr.clone(), a.port));
-                        given.chain(h.prev_addrs.iter().map(|a| (a.clone(), h.port))).collect()
+                        let left = h.prev_addrs.iter().map(|a| (a.clone(), h.port));
+                        advert.chain(given).chain(left).collect()
                     } else {
                         Vec::new()
                     },
