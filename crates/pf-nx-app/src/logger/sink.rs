@@ -1,8 +1,9 @@
 //! The write destination — a rotating log file, or a TCP stream to a dev machine.
 use crate::core::VERSION;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -13,14 +14,29 @@ use super::launch;
 /// (`services::logs`). Leaves batch-overrun headroom below the host's 1 MiB log-bundle limit.
 pub const MAX_LOG_BYTES: u64 = 960 * 1024;
 /// Rotations kept (`base.log.1`..`.3`), bounding disk use at
-/// ~`(MAX_LOG_ROTATIONS + 1) * MAX_LOG_BYTES`.
+/// ~`(MAX_LOG_ROTATIONS + 1) * (MAX_LOG_BYTES + HELD_MAX_BYTES)`.
 const MAX_LOG_ROTATIONS: usize = 3;
+
+/// Set while a stream runs: the file takes no write. A write to the SD card can stop the
+/// system's network path for a quarter of a second, and a wired link loses what arrives
+/// meanwhile.
+static WRITES_HELD: AtomicBool = AtomicBool::new(false);
+/// The most a held file keeps in memory before it is written after all. A stream logs about
+/// 400 bytes a second, so 4 MiB is close to three hours.
+const HELD_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Holds the file's writes, or lets them go with the next batch.
+pub(super) fn hold_writes(held: bool) {
+    WRITES_HELD.store(held, Ordering::Relaxed);
+}
 
 /// Log destination (file or TCP). Non-blocking dispatch prevents blocking video pump.
 pub(super) enum Sink {
     File {
-        /// Buffered: the appender writes once per line and flushes once per batch.
-        file: BufWriter<std::fs::File>,
+        file: std::fs::File,
+        /// Lines the file has not taken: the appender writes once per line and flushes once
+        /// per batch, and a held file keeps them across batches.
+        pending: Vec<u8>,
         written: u64,
         /// Active log path, so a full file can be rotated (renamed) and reopened.
         path: PathBuf,
@@ -34,10 +50,10 @@ pub(super) enum Sink {
 impl Write for Sink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            Self::File { file, written, .. } => {
-                let n = file.write(buf)?;
-                *written += n as u64;
-                Ok(n)
+            Self::File { pending, written, .. } => {
+                pending.extend_from_slice(buf);
+                *written += buf.len() as u64;
+                Ok(buf.len())
             }
             Self::Tcp { stream, fallback } => {
                 if let Some(socket) = stream {
@@ -51,15 +67,26 @@ impl Write for Sink {
         }
     }
 
-    /// `tracing_appender`'s worker thread flushes after each drained batch, not per
-    /// line — so the size/rotation check runs once per batch instead of per write.
+    /// `tracing_appender`'s worker thread flushes after each drained batch, not per line, so
+    /// the file takes one write a batch and the rotation check runs once a batch. A held file
+    /// takes neither until [`HELD_MAX_BYTES`] of lines wait.
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Self::File { file, written, path } => {
-                file.flush()?;
+            Self::File {
+                file,
+                pending,
+                written,
+                path,
+            } => {
+                if WRITES_HELD.load(Ordering::Relaxed) && pending.len() < HELD_MAX_BYTES {
+                    return Ok(());
+                }
+                // Taken before the write: lines a failed write could not place are dropped,
+                // so a card that is full or gone never grows the memory.
+                file.write_all(&std::mem::take(pending))?;
                 if *written >= MAX_LOG_BYTES {
                     rotate(path);
-                    *file = BufWriter::new(open_fresh(path)?);
+                    *file = open_fresh(path)?;
                     *written = 0;
                 }
                 Ok(())
@@ -129,7 +156,8 @@ fn open_file(app_dir: &Path) -> Result<Sink> {
     prune_other_builds(app_dir, &path);
     let file = open_fresh(&path).with_context(|| format!("open log file {}", path.display()))?;
     Ok(Sink::File {
-        file: BufWriter::new(file),
+        file,
+        pending: Vec::new(),
         written: 0,
         path,
     })
@@ -248,7 +276,25 @@ pub fn latest_log_file(app_dir: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod previous_run_tests {
-    use super::{log_file_path, numbered, previous_log_file, prune_other_builds};
+    use super::{hold_writes, log_file_path, numbered, open_file, previous_log_file, prune_other_builds};
+
+    /// A held file stays as it is on the card and takes every line once released.
+    #[test]
+    fn a_held_file_takes_its_lines_once_released() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("pf-log-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sink = open_file(&dir).unwrap();
+        let path = log_file_path(&dir);
+        hold_writes(true);
+        sink.write_all(b"stats: one window\n").unwrap();
+        sink.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"", "a held file takes no write");
+        hold_writes(false);
+        sink.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"stats: one window\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A relaunch rotates the crashed run to `.1`, and that is the file a report needs.
     #[test]
