@@ -101,6 +101,7 @@ Each launch writes a log to the SD card:
 - `/switch/punktfunk/logs/punktfunk-switch-<version>.log`, the current launch;
 - the same name ending in `.log.1`, `.log.2` and so on, the launches before it.
 
-If the title crashed, send the log of the crashed launch, which is the `.log.1` after you open
-the title again. Say what you were doing, whether the console was handheld or docked, and on
-Wi-Fi or wired. A photo of the screen helps.
+A stream's lines reach the card when the stream ends. If the title crashed, send the log of
+the crashed launch, which is the `.log.1` after you open the title again; after a crash in a
+stream it ends where the stream began. Say what you were doing, whether the console was
+handheld or docked, and on Wi-Fi or wired. A photo of the screen helps.

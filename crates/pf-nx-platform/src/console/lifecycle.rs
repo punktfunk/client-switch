@@ -195,10 +195,12 @@ impl Lifecycle for NxLifecycle {
         })
     }
 
-    /// Puts back a GPU level the marker asked for, returns the socket driver's lent heap, closes
-    /// the detached threads' stacks, and leaves through libnx's `__appExit`: back to hbl when the
-    /// heap is clean, else through AM to HOME.
+    /// Writes out the log, puts back a GPU level the marker asked for, returns the socket
+    /// driver's lent heap, closes the detached threads' stacks, and leaves through libnx's
+    /// `__appExit`: back to hbl when the heap is clean, else through AM to HOME. HOME's close
+    /// comes here from [`Lifecycle::poll_events`], not past the run loop's own flush.
     fn exit(&self) -> ! {
+        pf_console_app::logger::flush();
         if let Some(level) = &self.level {
             level.restore();
         }

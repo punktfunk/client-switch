@@ -471,6 +471,42 @@ link that holds nothing back stays at the floor.
 This replaces the audio row's pass mark in the latency round above: the target is no longer
 expected near 10 ms on Wi-Fi.
 
+### No log writes in a stream: what changed and how to test
+
+Not run on a console yet.
+
+**Why.** Docked on the wired port a stream lost frames about every two minutes: 5 to 16 of
+them, with the picture frozen 180 to 530 ms, while FEC repaired nothing in between (NOTES,
+2026-12-11). Each loss followed a line the log wrote to the SD card, and the long ones came
+every 111 to 118 writes. At those the system delivers no datagram for 100 to 250 ms and
+keeps about 26 of the ones that arrive. Wi-Fi delivers the rest late; the wired port drops
+them. The log wrote each batch of lines as it came, about 50 writes a minute.
+
+- **The file takes no write while a stream runs.** The lines wait in memory and go to the card
+  when the stream ends, on the way out of the title, and from the panic hook. The menu writes
+  each batch as before.
+- **HOME's close writes the log out too.** It left through the console's exit without the run
+  loop's flush, so the last lines of a launch could miss the card.
+- **Past 4 MiB the waiting lines are written after all**, about three hours of a stream.
+- A test run writes each batch as before: it copies the log into its bundle mid-stream.
+- **A write of 20 ms or longer is reported**, `log file: wrote … bytes in … ms`: in the menu
+  one batch at a time as before, after a stream everything the stream held.
+
+**What it costs.** A stream that dies without a panic, in the decoder or the GPU driver or by
+the system's hand, leaves a log that ends where the stream began. The connect lines are in
+it; the stream's reports are not. A file can pass 960 KiB by what one stream held.
+
+**The test.** Thirty minutes of one game, docked on the wired port. Then the same handheld.
+
+| Read | Pass |
+| --- | --- |
+| `loss` and `receive gap` lines, docked | none on a two-minute beat; a loss in half an hour is the link's own |
+| `wire ingress`: `frames_dropped`, `max_gap_ms` | 0 dropped in nearly every window; the gap under 100 ms |
+| `audio[10s]`: `longest gap` | read it beside the 25 to 28 ms of the earlier logs: lower says the short writes held audio too |
+| The log file after the stream ends | every `stats:` window of the stream is in it |
+| `log file: wrote` lines | none says the card took every write fast; each one is a write that would have cost a stream its datagrams |
+| The log file after the title is closed from the HOME menu mid-stream | the same |
+
 ### What a datagram costs: the instruments
 
 **Known** (NOTES, 2026-11-29 to 2026-12-03). A received datagram costs the system 284
