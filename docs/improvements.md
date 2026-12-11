@@ -489,6 +489,8 @@ them. The log wrote each batch of lines as it came, about 50 writes a minute.
   loop's flush, so the last lines of a launch could miss the card.
 - **Past 4 MiB the waiting lines are written after all**, about three hours of a stream.
 - A test run writes each batch as before: it copies the log into its bundle mid-stream.
+- **A write of 20 ms or longer is reported**, `log file: wrote … bytes in … ms`: in the menu
+  one batch at a time as before, after a stream everything the stream held.
 
 **What it costs.** A stream that dies without a panic, in the decoder or the GPU driver or by
 the system's hand, leaves a log that ends where the stream began. The connect lines are in
@@ -502,6 +504,7 @@ it; the stream's reports are not. A file can pass 960 KiB by what one stream hel
 | `wire ingress`: `frames_dropped`, `max_gap_ms` | 0 dropped in nearly every window; the gap under 100 ms |
 | `audio[10s]`: `longest gap` | read it beside the 25 to 28 ms of the earlier logs: lower says the short writes held audio too |
 | The log file after the stream ends | every `stats:` window of the stream is in it |
+| `log file: wrote` lines | none says the card took every write fast; each one is a write that would have cost a stream its datagrams |
 | The log file after the title is closed from the HOME menu mid-stream | the same |
 
 ### What a datagram costs: the instruments

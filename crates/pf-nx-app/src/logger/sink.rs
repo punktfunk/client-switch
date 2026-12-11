@@ -25,6 +25,10 @@ static WRITES_HELD: AtomicBool = AtomicBool::new(false);
 /// 400 bytes a second, so 4 MiB is close to three hours.
 const HELD_MAX_BYTES: usize = 4 * 1024 * 1024;
 
+/// A write to the file that takes this long is reported in the log with its size. Under it
+/// the system loses no datagram: it keeps about 17 ms of a 15 Mb/s stream.
+const SLOW_WRITE: Duration = Duration::from_millis(20);
+
 /// Holds the file's writes, or lets them go with the next batch.
 pub(super) fn hold_writes(held: bool) {
     WRITES_HELD.store(held, Ordering::Relaxed);
@@ -83,7 +87,13 @@ impl Write for Sink {
                 }
                 // Taken before the write: lines a failed write could not place are dropped,
                 // so a card that is full or gone never grows the memory.
-                file.write_all(&std::mem::take(pending))?;
+                let lines = std::mem::take(pending);
+                let started = Instant::now();
+                file.write_all(&lines)?;
+                let took = started.elapsed();
+                if took >= SLOW_WRITE {
+                    tracing::info!("log file: wrote {} bytes in {} ms", lines.len(), took.as_millis());
+                }
                 if *written >= MAX_LOG_BYTES {
                     rotate(path);
                     *file = open_fresh(path)?;

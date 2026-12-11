@@ -384,11 +384,16 @@ record their clocks; the numbers below are under that profile unless an item say
   - The 16 came 110 to 148 s apart. Counted in batches of lines the log wrote to the SD card,
     12 of 14 intervals were 111 to 118 batches. The bytes and the seconds between them vary
     more.
-  - 18 of the 20 followed a logged line by at most 160 ms. In 8 no datagram reached the socket
+  - 18 of the 20 followed a logged line by at most 160 ms; 11% of the session lies that close
+    after a line. Of the 15 silences of 100 ms or more, 12 began within 10 ms of a line, where
+    0.9% of the session lies. In 8 no datagram reached the socket
     for 106 to 244 ms while the receive thread asked every 8 ms. In 7 the receive thread did
     not come back from a call for 90 to 122 ms.
   - The first read after each silence returned 11 to 26 datagrams of the 32 a call takes:
     about 17 ms of a 15 Mb/s stream.
+  - In each of the 15 windows that held such a silence the title's calls to services other
+    than sockets and graphics took 280 to 515 ms more than the 404 ms of the median window,
+    and its `sendto` calls 300 to 650 ms more. One of 186 other windows reached that.
   - Handheld on Wi-Fi the same console shows receive gaps of 100 to 160 ms after a line at
     the same spacing, 110 to 119 batches (v1.4.0's logs, 2026-12-10), with no frame lost.
     Most of the gaps on Wi-Fi follow no line.
