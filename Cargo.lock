@@ -1142,7 +1142,7 @@ name = "pf-nx"
 version = "1.4.0"
 dependencies = [
  "anyhow",
- "pf-nx-app",
+ "pf-console-app",
  "pf-nx-host",
  "pf-nx-platform",
  "pf-nx-sys",
@@ -1178,7 +1178,6 @@ dependencies = [
  "anyhow",
  "ash",
  "pf-console-app",
- "pf-nx-app",
  "pf-nx-platform",
  "pf-nx-vk",
  "punktfunk-core",
@@ -1191,11 +1190,14 @@ name = "pf-nx-platform"
 version = "1.4.0"
 dependencies = [
  "anyhow",
+ "pf-client-core",
  "pf-console-app",
+ "pf-console-ui",
  "pf-nx-app",
  "pf-nx-sys",
  "pf-nx-vk",
  "punktfunk-core",
+ "serde_json",
  "skia-safe",
  "tracing",
 ]

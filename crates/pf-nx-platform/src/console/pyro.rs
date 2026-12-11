@@ -3,9 +3,9 @@
 //! codec row offers it only where the device probe found the compute features it needs.
 
 use anyhow::Result;
+use pf_console_app::core::caps::VideoCaps;
+use pf_console_app::core::media::VideoSink;
 use pf_console_app::platform::{StreamSpec, VideoDecoders};
-use pf_nx_app::core::caps::VideoCaps;
-use pf_nx_app::core::media::VideoSink;
 use pf_nx_vk::PyroLane;
 use punktfunk_core::quic;
 

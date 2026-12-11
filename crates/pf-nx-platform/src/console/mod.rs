@@ -167,6 +167,7 @@ pub fn platform(kind: DisplayKind) -> Result<Platform> {
             )
         }
     };
+    let title = crate::title::title(Path::new(DATA_DIR), video.caps().pyrowave);
     let device = DeviceInfo {
         platform: "switch",
         model: setsys::product_model().unwrap_or("Nintendo Switch").into(),
@@ -189,5 +190,6 @@ pub fn platform(kind: DisplayKind) -> Result<Platform> {
         lifecycle: Box::new(lifecycle::NxLifecycle::new()),
         log,
         device,
+        title,
     })
 }

@@ -15,12 +15,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{self, AddedAddr, PresentPriority, StatsVerbosity};
-use pf_console_app::platform::HandheldGyro;
 use pf_console_app::session::timeline::queued_present_priority;
 
 use crate::core::caps::VideoCaps;
 use crate::core::model::{CodecPref, ExitAction, GamepadType, KnownHost, Persisted};
-use crate::core::settings::{ConsoleSettings, NxSettings};
+use crate::core::settings::ConsoleSettings;
 use crate::core::VERSION;
 use crate::services::paths::{self, AppFacts};
 use crate::services::store::{load, load_or_create_identity, load_or_create_pq_identity, save, Settings};
@@ -96,6 +95,9 @@ impl Drop for AppFolder {
     }
 }
 
+/// The Switch's own row in the document: which gyro a handheld session sends.
+const HANDHELD_GYRO_KEY: &str = "nx.handheld_gyro";
+
 const PORT: u16 = 47_990;
 const DESK_ID: &str = "530e5c84-9f29-525c-99ff-740369266d65";
 const DESK_PIN: &str = "446c5d77e0454ab1238e59d238219dccbdec7034974da272f50f2e65de82de2a";
@@ -129,7 +131,7 @@ fn settings() -> Settings {
     };
     settings.set_codec_pref(CodecPref::Hevc);
     settings.set_gamepad_type(GamepadType::SwitchPro);
-    settings.set_handheld_gyro(HandheldGyro::Controller);
+    settings.extra.insert(HANDHELD_GYRO_KEY.into(), "controller".into());
     settings
 }
 
@@ -289,7 +291,7 @@ fn a_stored_document_loads_with_every_field() {
     assert_eq!(s.gamepad_type(), GamepadType::SwitchPro);
     assert_eq!(queued_present_priority(s), PresentPriority::Smooth { buffer: 2 });
     assert_eq!((s.audio_format.as_str(), s.keep_host_audio), ("lossless48", true));
-    assert_eq!(s.handheld_gyro(false), HandheldGyro::Controller);
+    assert_eq!(s.extra[HANDHELD_GYRO_KEY], "controller");
     assert_eq!(s.default_host.as_deref(), Some(DESK_ID));
 
     // The rest of the document, and the version the first run of a new build stamps.

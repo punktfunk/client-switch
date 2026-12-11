@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 tracing.workspace = true
-pf-nx-app = { path = "crates/pf-nx-app" }
+pf-console-app.workspace = true
 
 [target.'cfg(target_os = "horizon")'.dependencies]
 # PyroWave rides beside NVDEC while it is measured on the console (plan §10); the host picks it

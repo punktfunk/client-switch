@@ -2,9 +2,11 @@
 //! on every pad's actuators: the host's motor levels on 160 and 320 Hz, or a game's own Switch
 //! rumble report at its frequencies.
 
-use pf_console_app::platform::{HandheldGyro, Motion, PadFeedback, PadKind, PadSample, Pads, TouchPoint};
+use pf_console_app::platform::{Motion, PadFeedback, PadKind, PadSample, Pads, TouchPoint};
+use pf_console_app::services::{paths, store::Settings};
 use pf_nx_sys::hid::{self, Style, Vibration};
 
+use crate::gyro::{HandheldGyro, GYRO_CONTROLLER_KEY};
 use crate::pad_map;
 
 const PLAYERS: u8 = 4;
@@ -177,9 +179,15 @@ impl Pads for NxPads {
         self.joy_con(slot)
     }
 
-    fn set_handheld_gyro(&mut self, gyro: HandheldGyro) {
-        self.gyro = gyro;
+    fn stream_starts(&mut self, settings: &Settings) {
+        let key_file = paths::app_dir().join(GYRO_CONTROLLER_KEY).exists();
+        self.gyro = HandheldGyro::pick(settings, key_file);
         self.console_sent = false;
+        tracing::info!(key_file, "handheld gyro: {:?}", self.gyro);
+    }
+
+    fn touch_screen(&self) -> bool {
+        true
     }
 
     fn touches(&mut self, out: &mut Vec<TouchPoint>) {

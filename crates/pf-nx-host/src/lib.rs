@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use pf_console_app::core::caps::VideoCaps;
+use pf_console_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
 use pf_console_app::platform::fake::{FakeLifecycle, FakePads};
 use pf_console_app::platform::{
     AudioOut, AudioPort, DeviceInfo, Display, Lifecycle, Platform, Storage, StreamSpec, SystemEvent, VideoDecoders,
 };
-use pf_nx_app::core::caps::VideoCaps;
-use pf_nx_app::core::media::{FeedFlags, MediaClock, VideoSink, VideoSinkCaps};
 use punktfunk_core::reanchor::DecoderClass;
 
 /// How the host platform is asked to run.
@@ -339,6 +339,7 @@ fn display(opts: &Options) -> Result<(Box<dyn Display>, HostVideo, String, Strin
 pub fn platform(opts: &Options) -> Result<Platform> {
     std::fs::create_dir_all(&opts.data_dir).with_context(|| format!("create {}", opts.data_dir.display()))?;
     let (display, video, gpu, ui) = display(opts)?;
+    let title = pf_nx_platform::title::title(&opts.data_dir, video.caps().pyrowave);
     Ok(Platform {
         display,
         video: Arc::new(video),
@@ -359,6 +360,7 @@ pub fn platform(opts: &Options) -> Result<Platform> {
             languages: Vec::new(),
             fonts: Vec::new(),
         },
+        title,
     })
 }
 

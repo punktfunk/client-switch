@@ -12,16 +12,19 @@ publish = false
 # The PyroWave lane beside NVDEC on the console (plan D14, §10).
 pyrowave = ["pf-nx-vk/pyrowave"]
 
-# The pure maps need only core's wire constants; everything else is the console's.
+# The pure half (pad map, title facts, gyro rule) builds anywhere; everything else is the
+# console's.
 [dependencies]
 punktfunk-core.workspace = true
+pf-client-core.workspace = true
+pf-console-app.workspace = true
+pf-console-ui.workspace = true
+pf-nx-app = { path = "../pf-nx-app" }
 
 [target.'cfg(target_os = "horizon")'.dependencies]
 anyhow.workspace = true
 tracing.workspace = true
 skia-safe.workspace = true
-pf-nx-app = { path = "../pf-nx-app" }
-pf-console-app.workspace = true
 pf-nx-sys = { path = "../pf-nx-sys" }
 pf-nx-vk = { path = "../pf-nx-vk", features = ["skia-vulkan"] }
 
@@ -29,10 +32,11 @@ pf-nx-vk = { path = "../pf-nx-vk", features = ["skia-vulkan"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 tracing.workspace = true
-pf-nx-app = { path = "../pf-nx-app" }
-pf-console-app.workspace = true
 pf-nx-sys = { path = "../pf-nx-sys" }
 pf-nx-vk = { path = "../pf-nx-vk" }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

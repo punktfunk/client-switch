@@ -166,6 +166,10 @@ impl Lifecycle for NxLifecycle {
         })
     }
 
+    fn has_keyboard(&self) -> bool {
+        true
+    }
+
     fn keyboard(&mut self) -> Option<String> {
         match swkbd::ask("Text to type on the PC", "Send") {
             Ok(text) => Some(text),

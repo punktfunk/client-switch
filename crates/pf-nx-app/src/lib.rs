@@ -1,21 +1,13 @@
-//! The Switch client's application, portable and free of `unsafe`.
-//!
-//! Layered, dependencies pointing inward: `core` (domain, no I/O) ← `services` (store, discovery,
-//! pinned TLS, art) ← `session` (streaming on punktfunk-core) ← `ui` (the shared console's
-//! service) ← `runtime` (the menu and stream loops). The seams the binary fills with the console's
-//! or a dev box's implementations are `pf_console_app::platform`; nothing here names either.
+//! The Switch client's own facts, portable and free of `unsafe`: its version, build id and
+//! third-party notices, and the tests that run the shared program's store on this console's
+//! stored data. The run loop, the services and the seams are `pf_console_app`'s.
 #![forbid(unsafe_code)]
 
 pub mod core;
 pub use pf_console_app::logger;
-pub mod runtime;
 pub mod services;
 pub mod session;
 pub mod ui;
 
-pub use runtime::run;
-
-/// The process-default TLS provider ureq's agents resolve; `run` installs it, a probe calls this.
-pub fn install_tls_provider() {
-    punktfunk_core::tls::install_default_provider();
-}
+/// The third-party notices `build.rs` writes beside the crate, deflated: the NRO ships no copy.
+pub const NOTICES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate"));
