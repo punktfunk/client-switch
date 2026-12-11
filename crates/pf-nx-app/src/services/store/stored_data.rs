@@ -15,14 +15,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{self, AddedAddr, PresentPriority, StatsVerbosity};
+use pf_console_app::core::caps::VideoCaps;
+use pf_console_app::core::model::{CodecPref, ExitAction, GamepadType, KnownHost, Persisted};
+use pf_console_app::core::settings::ConsoleSettings;
+use pf_console_app::services::paths::{self, AppFacts};
+use pf_console_app::services::store::{load, load_or_create_identity, load_or_create_pq_identity, save, Settings};
 use pf_console_app::session::timeline::queued_present_priority;
 
-use crate::core::caps::VideoCaps;
-use crate::core::model::{CodecPref, ExitAction, GamepadType, KnownHost, Persisted};
-use crate::core::settings::ConsoleSettings;
-use crate::core::VERSION;
-use crate::services::paths::{self, AppFacts};
-use crate::services::store::{load, load_or_create_identity, load_or_create_pq_identity, save, Settings};
+use crate::VERSION;
 
 const SAVED: &str = include_str!("fixtures/settings.json");
 const WITH_ADDED_ADDRESSES: &str = include_str!("fixtures/settings-added-addresses.json");

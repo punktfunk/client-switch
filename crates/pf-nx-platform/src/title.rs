@@ -68,8 +68,8 @@ fn ceiling_mbps(data_dir: &Path, pyrowave: bool) -> u32 {
 pub fn title(data_dir: &Path, pyrowave: bool) -> Title {
     Title {
         app: "punktfunk-switch",
-        version: pf_nx_app::core::VERSION,
-        build: pf_nx_app::core::build_id(),
+        version: pf_nx_app::VERSION,
+        build: pf_nx_app::build_id(),
         shell: pf_console_ui::Platform::Switch,
         shortcuts: pf_client_core::shortcuts::Client::Switch,
         name: "Nintendo Switch",

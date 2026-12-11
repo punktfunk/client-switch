@@ -1153,22 +1153,10 @@ dependencies = [
 name = "pf-nx-app"
 version = "1.4.0"
 dependencies = [
- "anyhow",
- "image",
  "miniz_oxide 0.8.9",
  "pf-client-core",
  "pf-console-app",
- "pf-console-ui",
- "pf-l10n",
- "punktfunk-core",
- "rustls",
- "serde",
  "serde_json",
- "skia-safe",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "ureq",
 ]
 
 [[package]]

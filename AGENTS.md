@@ -8,14 +8,14 @@ on Vulkan (Mesa NVK, linked statically), the shared console UI and NVDEC through
 
 | Crate | What | `unsafe` |
 | --- | --- | --- |
-| `pf-nx-app` | session, console hosting, services, run loop, over the seams (`pf_console_app::platform`) | forbidden |
+| `pf-nx-app` | the title's version, build id and notices; the shared store's tests on this console's data | forbidden |
 | `pf-nx-vk` | device, presenter, UI layer, PyroWave lane (Linux + console only) | with `// SAFETY:` |
 | `pf-nx-sys` | hand-written libnx / libavcodec / NVK FFI, layout tests, newlib shims | with `// SAFETY:` |
-| `pf-nx-platform` | the console's seam implementations (pure maps build anywhere) | via sys/vk |
+| `pf-nx-platform` | the console's seam implementations; the pad map, title facts and gyro rule build anywhere | via sys/vk |
 | `pf-nx-host` | the seams on a dev box (Vulkan on Linux, CPU raster on macOS) | one loader call |
 | `pf-nx-probe` | WP0's numbered checks, its own NRO on `pf-nx-sys` (`av` behind `nvdec`, NVK behind `vulkan`) | with `// SAFETY:` in `vk.rs` |
 
-The app never names a libnx call or a Vulkan handle; the binary hands it a `Platform`.
+The run loop (`pf_console_app`) never names a libnx call or a Vulkan handle; the binary hands it a `Platform`.
 
 ## Invariants
 
