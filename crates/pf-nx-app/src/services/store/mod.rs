@@ -7,6 +7,8 @@
 pub mod console;
 mod identity;
 pub mod shared;
+#[cfg(test)]
+mod stored_data;
 mod writer;
 
 use std::path::{Path, PathBuf};
