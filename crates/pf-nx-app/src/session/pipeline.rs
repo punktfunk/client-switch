@@ -97,8 +97,9 @@ pub(super) struct Opener {
 }
 
 impl Opener {
-    /// A decoder for the stream's live format. A refused open asks the host to stream on without
-    /// that codec and opens the one it moves to; `Some` is then that codec's first frame.
+    /// A decoder for the stream's live format, whose wave healing core then tells the host. A
+    /// refused open asks the host to stream on without that codec and opens the one it moves to;
+    /// `Some` is then that codec's first frame.
     pub(super) fn open(
         &mut self,
         client: &NativeClient,
@@ -119,6 +120,7 @@ impl Opener {
                         spec.bit_depth,
                         spec.color,
                     );
+                    client.set_wave_heals(sink.caps().wave_heals);
                     return Ok((sink, first));
                 }
                 Err(e) => e.context("open the video decoder"),

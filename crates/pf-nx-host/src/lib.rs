@@ -15,6 +15,7 @@ use pf_nx_app::platform::fake::{FakeLifecycle, FakePads};
 use pf_nx_app::platform::{
     AudioOut, AudioPort, DeviceInfo, Display, Lifecycle, Platform, Storage, StreamSpec, SystemEvent, VideoDecoders,
 };
+use punktfunk_core::reanchor::DecoderClass;
 
 /// How the host platform is asked to run.
 #[derive(Debug)]
@@ -99,6 +100,10 @@ impl VideoSink for CountingSink {
             partial_au: false,
             flush: false,
             intra_only: false,
+            holds_pts: false,
+            plane_paced: false,
+            decoder_class: DecoderClass::Strict,
+            wave_heals: false,
         }
     }
 

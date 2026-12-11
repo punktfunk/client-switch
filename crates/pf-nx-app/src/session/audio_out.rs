@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use punktfunk_core::audio::{crossfade_drop, crossfade_insert, AvSync, AvSyncObservation, JitterPolicy, JitterTuning};
 use punktfunk_core::client::NativeClient;
 
@@ -207,7 +207,9 @@ impl AudioSink for AudioOutSink {
     }
 
     fn feed(&self, samples: Samples<'_>, host_pts_ns: u64) -> Result<()> {
-        let Samples::F32(pcm) = samples;
+        let Samples::F32(pcm) = samples else {
+            bail!("the port plays PCM, not Opus");
+        };
         let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
         let now = Instant::now();
         let shared = &self.shared;
@@ -253,7 +255,9 @@ impl AudioSink for AudioOutSink {
     /// Into the ring like a packet, but leaves the window's packets, gaps and A/V placement to
     /// the wire, so a concealed stall still shows as one.
     fn conceal(&self, samples: Samples<'_>) -> Result<()> {
-        let Samples::F32(pcm) = samples;
+        let Samples::F32(pcm) = samples else {
+            bail!("the port plays PCM, not Opus");
+        };
         let mut ring = self.shared.ring.lock().expect("audio ring poisoned");
         ring.window.concealed += 1;
         ring.samples.extend(pcm.iter().copied());
@@ -426,13 +430,17 @@ mod tests {
         }
 
         fn feed(&self, samples: Samples<'_>, _host_pts_ns: u64) -> Result<()> {
-            let Samples::F32(pcm) = samples;
+            let Samples::F32(pcm) = samples else {
+                bail!("the port plays PCM, not Opus");
+            };
             self.ring.lock().unwrap().samples.extend(pcm.iter().copied());
             Ok(())
         }
 
         fn conceal(&self, samples: Samples<'_>) -> Result<()> {
-            let Samples::F32(pcm) = samples;
+            let Samples::F32(pcm) = samples else {
+                bail!("the port plays PCM, not Opus");
+            };
             let mut ring = self.ring.lock().unwrap();
             ring.window.concealed += 1;
             ring.samples.extend(pcm.iter().copied());

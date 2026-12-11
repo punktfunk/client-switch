@@ -2,7 +2,7 @@ pub use pf_console_app::core::caps;
 pub use pf_console_app::core::dial;
 pub use pf_console_app::core::errors;
 pub use pf_console_app::core::input;
-pub mod media;
+pub use pf_console_app::core::media;
 pub mod model;
 pub use pf_console_app::core::perf;
 pub mod settings;
