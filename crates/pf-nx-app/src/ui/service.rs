@@ -39,10 +39,6 @@ use crate::services::{budget, wol};
 /// itself is the slow part, not the interval.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
-/// The floor between two asks for one host's screens, the desktop's: `in_use_by` moves as other
-/// devices stream, and each ask is a TLS handshake.
-const SCREENS_EVERY: Duration = Duration::from_secs(20);
-
 /// How often [`Service::tick`] does its work. The desktop's service loop runs at this cadence on
 /// its own thread; here it shares the render loop, and rebuilding the rows means cloning the
 /// document and allocating a `Vec<HostRow>` — sixty times a second on a console, for a
@@ -94,7 +90,7 @@ struct SweepTarget {
     fingerprint: Option<[u8; 32]>,
     /// The ML-DSA-87 pin its record holds, which picks the certificates the calls go out with.
     pq: Option<PqPin>,
-    /// Ask its screens too: paired, and past [`SCREENS_EVERY`].
+    /// Ask its screens too: paired, and past [`screens::REFRESH_FLOOR`].
     screens: bool,
 }
 
@@ -1126,11 +1122,11 @@ impl Service {
         }
     }
 
-    /// Whether a host's screens are past [`SCREENS_EVERY`], or never asked.
+    /// Whether a host's screens are past [`screens::REFRESH_FLOOR`], or never asked.
     fn screens_due(&self, key: &str) -> bool {
         self.screens
             .get(key)
-            .is_none_or(|(asked, _)| asked.elapsed() >= SCREENS_EVERY)
+            .is_none_or(|(asked, _)| asked.elapsed() >= screens::REFRESH_FLOOR)
     }
 
     fn drain_screens(&mut self) {

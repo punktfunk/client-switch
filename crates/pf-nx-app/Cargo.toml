@@ -21,8 +21,9 @@ pf-console-ui.workspace = true
 pf-console-app.workspace = true
 pf-l10n.workspace = true
 skia-safe.workspace = true
-# Library and art fetch over pinned TLS. No ureq backend feature: the provider is named in code.
-# `~3.6`: the connector uses ureq's `unversioned` transport API, which a minor release can change.
+# Bounds for pf-console-app's management calls, which run on core's pinned transport. No ureq
+# backend feature: the provider is named in code. `~3.6`: that transport uses ureq's
+# `unversioned` API, which a minor release can change.
 ureq = { version = "~3.6", features = ["rustls-no-provider", "rustls-webpki-roots"], default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
