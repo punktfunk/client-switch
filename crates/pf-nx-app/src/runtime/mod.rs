@@ -174,13 +174,8 @@ fn set_abr_env(max_mbps: u32) {
 
 /// Runs the title until the player leaves it. Never returns.
 pub fn run(platform: Platform) -> ! {
-    crate::services::paths::install(crate::services::paths::AppFacts {
-        dir: platform.storage.data_dir().to_path_buf(),
-        version: crate::core::VERSION,
-        caps: platform.video.caps(),
-        defaults: store::Settings::default(),
-    });
-    let marker = std::fs::read_to_string(crate::services::paths::app_dir().join(CEILING_MARKER)).ok();
+    let dir = platform.storage.data_dir().to_path_buf();
+    let marker = std::fs::read_to_string(dir.join(CEILING_MARKER)).ok();
     let pinned = marker.as_deref().and_then(marker_mbps);
     let max_mbps = pinned.unwrap_or(bitrate_max_kbps(platform.video.caps().pyrowave) / 1_000);
     set_abr_env(max_mbps);
@@ -194,13 +189,22 @@ pub fn run(platform: Platform) -> ! {
         log,
         device,
     } = platform;
-    // Without a log there is nothing to diagnose a failure from; the title still runs.
+    // Without a log there is nothing to diagnose a failure from; the title still runs. It starts
+    // before the app facts, so their lines reach the file.
+    let logs = dir.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
     let files = crate::logger::LogFiles {
-        dir: crate::services::paths::logs_dir(),
+        dir: logs,
         app: "punktfunk-switch",
         version: crate::core::VERSION,
     };
-    let flush = crate::logger::init_subscriber(files, &[crate::services::paths::app_dir()], log).ok();
+    let flush = crate::logger::init_subscriber(files, std::slice::from_ref(&dir), log).ok();
+    crate::services::paths::install(crate::services::paths::AppFacts {
+        dir,
+        version: crate::core::VERSION,
+        caps: video.caps(),
+        defaults: store::Settings::default(),
+    });
     install_panic_hook();
     let language = pf_l10n::set_languages(&device.languages);
     tracing::info!(
