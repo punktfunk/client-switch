@@ -171,7 +171,10 @@ impl Lifecycle for NxLifecycle {
     }
 
     fn keyboard(&mut self) -> Option<String> {
-        match swkbd::ask("Text to type on the PC", "Send") {
+        match swkbd::ask(
+            &pf_l10n::console::console_keyboard_prompt(),
+            &pf_l10n::common::common_send(),
+        ) {
             Ok(text) => Some(text),
             Err(rc) => {
                 tracing::info!("keyboard: closed without text ({})", pf_nx_sys::result_code(rc));
