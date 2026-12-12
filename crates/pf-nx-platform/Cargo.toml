@@ -23,6 +23,7 @@ pf-nx-app = { path = "../pf-nx-app" }
 
 [target.'cfg(target_os = "horizon")'.dependencies]
 anyhow.workspace = true
+pf-l10n.workspace = true
 tracing.workspace = true
 skia-safe.workspace = true
 pf-nx-sys = { path = "../pf-nx-sys" }
