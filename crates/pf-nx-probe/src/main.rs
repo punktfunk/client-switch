@@ -709,7 +709,7 @@ fn host_steps(dir: &Path, identity: &(String, String), out: &mut Out) -> Steps {
             return steps;
         }
     };
-    steps.push(("connect", Ok(format!("codec={}", client.codec))));
+    steps.push(("connect", Ok(format!("codec={}", client.codec.bit()))));
 
     out.line("probe 3 quic start frame");
     // One keyframe request at 5 s: the run at 3a07655 waited 3 s for the first frame, the one at
