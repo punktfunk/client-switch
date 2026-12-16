@@ -32,18 +32,16 @@ impl VideoDecoders for WithPyro {
     }
 
     fn open(&self, spec: &StreamSpec) -> Result<Box<dyn VideoSink>> {
-        if spec.codec == Codec::PyroWave {
-            self.pyro.open(spec)
-        } else {
-            self.nvdec.open(spec)
+        match spec.codec {
+            Codec::PyroWave => self.pyro.open(spec),
+            Codec::H264 | Codec::H265 | Codec::Av1 => self.nvdec.open(spec),
         }
     }
 
     fn lane_name(&self, codec: Codec) -> &'static str {
-        if codec == Codec::PyroWave {
-            "PyroWave (GPU)"
-        } else {
-            self.nvdec.lane_name(codec)
+        match codec {
+            Codec::PyroWave => "PyroWave (GPU)",
+            Codec::H264 | Codec::H265 | Codec::Av1 => self.nvdec.lane_name(codec),
         }
     }
 }

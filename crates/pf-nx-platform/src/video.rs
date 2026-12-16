@@ -98,7 +98,12 @@ impl VideoDecoders for NxVideo {
         let codec = match spec.codec {
             quic::Codec::H264 => av::Codec::H264,
             quic::Codec::H265 => av::Codec::Hevc,
-            other => bail!("{DECODER} here decodes H.264 and HEVC, not codec 0x{:02x}", other.bit()),
+            quic::Codec::Av1 | quic::Codec::PyroWave => {
+                bail!(
+                    "{DECODER} here decodes H.264 and HEVC, not codec 0x{:02x}",
+                    spec.codec.bit()
+                )
+            }
         };
         ensure!(
             spec.bit_depth <= 8 && !spec.chroma444,
