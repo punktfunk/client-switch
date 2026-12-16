@@ -7,7 +7,7 @@ use pf_console_app::core::caps::VideoCaps;
 use pf_console_app::core::media::VideoSink;
 use pf_console_app::platform::{StreamSpec, VideoDecoders};
 use pf_nx_vk::PyroLane;
-use punktfunk_core::quic;
+use punktfunk_core::quic::Codec;
 
 use crate::video::NxVideo;
 
@@ -32,15 +32,15 @@ impl VideoDecoders for WithPyro {
     }
 
     fn open(&self, spec: &StreamSpec) -> Result<Box<dyn VideoSink>> {
-        if spec.codec == quic::CODEC_PYROWAVE {
+        if spec.codec == Codec::PyroWave {
             self.pyro.open(spec)
         } else {
             self.nvdec.open(spec)
         }
     }
 
-    fn lane_name(&self, codec: u8) -> &'static str {
-        if codec == quic::CODEC_PYROWAVE {
+    fn lane_name(&self, codec: Codec) -> &'static str {
+        if codec == Codec::PyroWave {
             "PyroWave (GPU)"
         } else {
             self.nvdec.lane_name(codec)
