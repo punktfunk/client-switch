@@ -96,9 +96,14 @@ impl VideoDecoders for NxVideo {
 
     fn open(&self, spec: &StreamSpec) -> Result<Box<dyn VideoSink>> {
         let codec = match spec.codec {
-            quic::CODEC_H264 => av::Codec::H264,
-            quic::CODEC_HEVC => av::Codec::Hevc,
-            other => bail!("{DECODER} here decodes H.264 and HEVC, not codec 0x{other:02x}"),
+            quic::Codec::H264 => av::Codec::H264,
+            quic::Codec::H265 => av::Codec::Hevc,
+            quic::Codec::Av1 | quic::Codec::PyroWave => {
+                bail!(
+                    "{DECODER} here decodes H.264 and HEVC, not codec 0x{:02x}",
+                    spec.codec.bit()
+                )
+            }
         };
         ensure!(
             spec.bit_depth <= 8 && !spec.chroma444,
@@ -151,7 +156,7 @@ impl VideoDecoders for NxVideo {
         }))
     }
 
-    fn lane_name(&self, _codec: u8) -> &'static str {
+    fn lane_name(&self, _codec: quic::Codec) -> &'static str {
         DECODER
     }
 }

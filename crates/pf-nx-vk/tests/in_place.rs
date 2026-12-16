@@ -31,7 +31,7 @@ fn chroma(x: u32, y: u32) -> [u8; 2] {
 
 fn spec() -> StreamSpec {
     StreamSpec {
-        codec: quic::CODEC_HEVC,
+        codec: quic::Codec::H265,
         width: W,
         height: H,
         refresh_hz: 60,
