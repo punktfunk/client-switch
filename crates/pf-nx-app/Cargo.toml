@@ -1,7 +1,7 @@
 [package]
 name = "pf-nx-app"
 description = "The Switch client's own facts: its version, build id and notices, and the stored-data tests of the shared program."
-version = "1.4.0"
+version = "1.5.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
