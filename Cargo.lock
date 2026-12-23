@@ -1144,7 +1144,7 @@ source = "git+https://git.unom.io/unom/punktfunk?rev=ce8ecd51c47e3d41d945649ed45
 
 [[package]]
 name = "pf-nx"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "pf-console-app",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-app"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "pf-client-core",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-host"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-platform"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "pf-client-core",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-probe"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ash",
  "libc",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-sys"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "pf-nx-vk"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "ash",

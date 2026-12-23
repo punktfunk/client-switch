@@ -1,35 +1,28 @@
 punktfunk for the Nintendo Switch: stream games from your PC to a Switch 1 running Atmosphère.
 
-## What's new in 1.4.0
+## What's new in 1.5.0
 
-- **No more stutter that comes and goes.** A picture that arrived just after the app took one
-  was replaced by the next before it was shown, so one refresh repeated and one picture was
-  lost. For minutes at a time that was up to one picture in four. Pictures are now shown in
-  order, each on its own refresh. In a session on an OLED console at most 1 picture in 600 went
-  unshown.
-- **30 fps games keep an even pace.** A game running at 30 fps now shows each picture for two
-  refreshes. Before, a picture that arrived late stayed for three or four and the next for
-  only one.
-- **Smoothness keeps its spare picture.** Smoothness skipped a waiting picture every half
-  second, and the next late arrival then repeated a refresh. It now keeps that picture for a
-  minute. *Low latency* still skips after half a second, and waits twice as long each time
-  the picture is back at once.
-- **Frames taken closer to the screen.** The GPU now reads the decoder's picture directly.
-  Drawing a 720p frame handheld takes about 1 ms where it took 4.7 ms, so the app takes the
-  newest picture about 4 ms later, closer to the refresh that shows it.
-- **A game's own Switch rumble.** When the PC shows the controller as a Switch Pro, the
-  console's pads now play the rumble a game sends, at the game's own strength and pitch. This
-  needs Punktfunk 0.49.0 on the PC.
-- **One card per PC.** Pairing a PC at a second address, such as its Tailscale one, made a
-  second card that could not be selected, and Edit, Forget and Wake on it changed the first.
-  A PC now has one card, and the app finds it at whichever address answers. Cards an older
-  version saved merge into one.
-- **Ready for the PC's new pairing key.** Punktfunk 1.0.0 will stop accepting the key older
-  versions of this app pair with. This version moves the console to the new key on its own,
-  so your pairings carry over. A console still on an older version will have to pair again
-  then.
+- **No log writes during a stream.** The app wrote its log to the SD card while it streamed. In
+  docked play over the dock's LAN port, pictures were lost and the stream froze for up to half a
+  second about every two minutes, right after those writes. The log is now written when the
+  stream ends.
+- **Less crackling.** When a network delivers sound late and in clumps, the app now keeps more of
+  it in reserve instead of patching the gaps. On such a network sound plays a little later.
+- **Shortcuts reach the game.** An F-key or Shift + Tab from Quick Actions, or from a controller
+  shortcut, now stays down for 50 ms. A game that reads its keys once a frame never saw it before.
+- **One pairing for every address.** Add a paired PC by a second address, such as its VPN one, and
+  it joins the card you have, with no second PIN. The card's Edit page lists its addresses, and
+  you can add or remove one there.
+- **Back to your game.** A game this console left running leads the library in a Running row, and
+  opening it resumes it. The Running badge now goes away when the game has closed.
+- **A game's own settings apply.** Starting a game now uses the settings you gave that game.
+- **No phantom controller.** Unplugging a controller right after a shortcut could leave the PC with
+  a controller nobody holds.
+- **Tidier menus.** Buttons and sliders are easier to hit by touch, long texts wrap inside the
+  screen, and the keyboard's prompt is in your language.
 
-Earlier versions: [1.3.1](https://github.com/punktfunk/client-switch/releases/tag/v1.3.1),
+Earlier versions: [1.4.0](https://github.com/punktfunk/client-switch/releases/tag/v1.4.0),
+[1.3.1](https://github.com/punktfunk/client-switch/releases/tag/v1.3.1),
 [1.3.0](https://github.com/punktfunk/client-switch/releases/tag/v1.3.0),
 [1.2.0](https://github.com/punktfunk/client-switch/releases/tag/v1.2.0),
 [1.1.0](https://github.com/punktfunk/client-switch/releases/tag/v1.1.0),
