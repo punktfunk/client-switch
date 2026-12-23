@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context, Result};
 use ash::vk;
 use pf_client_video::video_color::ColorDesc;
+use pf_client_video::video_vk::PresentTurn;
 use pf_console_app::platform::StreamSpec;
 
 use crate::device::GpuDevice;
@@ -61,8 +62,9 @@ pub struct Picture {
     /// Host capture PTS and the realtime decode stamp, for the overlay's display stage.
     pub pts_ns: u64,
     pub decoded_ns: u64,
-    /// The present turn the lane offered (`QueueLock::offer_present_turn`), if any.
-    pub turn: Option<u64>,
+    /// The stream's present turn and this picture's number in it, where the lane offers one
+    /// (`QueueLock::offer_present_turn`).
+    pub turn: Option<(Arc<PresentTurn>, u64)>,
     /// The session's overlay figures, where the display stage is noted.
     pub hud: Option<Arc<punktfunk_core::hud::Stats>>,
     /// Where the presenter leaves the capture-to-glass time for the audio's A/V sync.
@@ -712,7 +714,6 @@ impl Nv12Upload {
             }
             dev.device.end_command_buffer(s.cmd)?;
             let cmds = [s.cmd];
-            dev.vkd.queue_lock.yield_to_present();
             let _q = dev.vkd.queue_lock.guard();
             dev.device
                 .queue_submit(dev.queue, &[vk::SubmitInfo::default().command_buffers(&cmds)], s.fence)?;
