@@ -4,10 +4,11 @@
 //! Each test copies a fixture into a temporary app folder and runs the store's own loaders and
 //! savers on it. Whatever replaces the store has to read the same files and write the same bytes.
 //!
-//! Release 1.4.0's own `save` wrote `fixtures/settings.json` and, from records an older build
-//! saved one per address, `fixtures/settings-twin-records.json`. `fixtures/settings-added-addresses.json`
-//! is the shape after 1.4.0: a record may list the addresses the player gave it. The PEM files
-//! in `fixtures/test-identity-not-real-keys/` are throwaway keys, never a console's.
+//! `fixtures/settings.json` is a release 1.4.0 document with the settings keys a save writes now;
+//! `fixtures/settings-added-addresses.json` is the same one whose record lists the addresses the
+//! player gave it. `fixtures/settings-twin-records.json` is 1.4.0's own file, keys included, from
+//! records an older build saved one per address. The PEM files in
+//! `fixtures/test-identity-not-real-keys/` are throwaway keys, never a console's.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};

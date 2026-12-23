@@ -645,8 +645,8 @@ impl Display for Presenter {
             };
             latches = Some(latch);
             if let Some(picture) = self.slot.take(latch, period) {
-                if let Some(turn) = picture.turn {
-                    self.dev.vkd.queue_lock.begin_present_turn(turn);
+                if let Some((turn, frame)) = &picture.turn {
+                    turn.begin(*frame);
                 }
                 report.new_picture = true;
                 report.decode_to_present_us = u32::try_from(picture.decoded_at.elapsed().as_micros()).ok();
@@ -724,8 +724,8 @@ impl Display for Presenter {
                 self.stale = true;
             }
         }
-        if let Some(turn) = self.current.as_ref().and_then(|p| p.turn) {
-            self.dev.vkd.queue_lock.end_present_turn(turn);
+        if let Some((turn, frame)) = self.current.as_ref().and_then(|p| p.turn.as_ref()) {
+            turn.end(*frame);
         }
         if !presents {
             // Nothing paces an offscreen target: hold the loop to the nominal refresh.
