@@ -13,9 +13,9 @@ const PLAYERS: u8 = 4;
 
 pub struct NxPads {
     pads: hid::Pads,
-    /// Slots that have rumbled since the last [`Pads::release_all`], for a menu cue or the host:
-    /// the log names the first rumble of each, so a still pad tells "nothing asked" from "asked
-    /// and not felt".
+    /// Slots that have rumbled since the last stream started or ended, for a menu cue or the
+    /// host: the log names the first rumble of each, so a still pad tells "nothing asked" from
+    /// "asked and not felt".
     rumbled: u8,
     /// hid's fingers, reused across polls.
     fingers: Vec<hid::Touch>,
@@ -184,6 +184,7 @@ impl Pads for NxPads {
         let key_file = paths::app_dir().join(GYRO_CONTROLLER_KEY).exists();
         self.gyro = HandheldGyro::pick(settings, key_file);
         self.console_sent = false;
+        self.rumbled = 0;
         tracing::info!(key_file, "handheld gyro: {:?}", self.gyro);
     }
 
