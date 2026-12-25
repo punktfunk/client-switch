@@ -66,6 +66,8 @@ You can check more in punktfunk [quickstart](https://docs.punktfunk.unom.io/docs
 | **Minus + A** | Quick actions: statistics, controller mouse, controller type |
 | Hold **L + R + Plus + Minus** for one second | End the stream |
 
+A line over the picture names both chords for six seconds when a stream starts.
+
 ## Known limits
 
 - Docked play has been tested less than handheld.
