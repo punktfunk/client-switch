@@ -13,8 +13,9 @@ const PLAYERS: u8 = 4;
 
 pub struct NxPads {
     pads: hid::Pads,
-    /// Slots the host has rumbled since the last [`Pads::release_all`]: the log names the first
-    /// rumble of each, so a still pad tells "nothing asked" from "asked and not felt".
+    /// Slots that have rumbled since the last [`Pads::release_all`], for a menu cue or the host:
+    /// the log names the first rumble of each, so a still pad tells "nothing asked" from "asked
+    /// and not felt".
     rumbled: u8,
     /// hid's fingers, reused across polls.
     fingers: Vec<hid::Touch>,
@@ -147,7 +148,7 @@ impl Pads for NxPads {
         let bit = 1u8.checked_shl(u32::from(slot)).unwrap_or(0);
         if moving && self.rumbled & bit == 0 {
             self.rumbled |= bit;
-            tracing::info!("pad {slot}: the host rumbles it, {feedback:?}");
+            tracing::info!("pad {slot}: first rumble since the last release, {feedback:?}");
         }
         self.vibrate(slot, sides);
     }
