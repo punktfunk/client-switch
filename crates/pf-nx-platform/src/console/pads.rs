@@ -148,7 +148,7 @@ impl Pads for NxPads {
         let bit = 1u8.checked_shl(u32::from(slot)).unwrap_or(0);
         if moving && self.rumbled & bit == 0 {
             self.rumbled |= bit;
-            tracing::info!("pad {slot}: first rumble since the last release, {feedback:?}");
+            tracing::info!("pad {slot}: first rumble, {feedback:?}");
         }
         self.vibrate(slot, sides);
     }
