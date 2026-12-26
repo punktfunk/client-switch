@@ -303,6 +303,11 @@ impl Presenter {
         &self.dev
     }
 
+    /// The statistics of the session whose picture is on screen; `None` with no picture.
+    pub fn hud(&self) -> Option<&Arc<punktfunk_core::hud::Stats>> {
+        self.current.as_ref()?.hud.as_ref()
+    }
+
     /// How the UI layer draws ([`UiLayer::describe`]).
     pub fn ui(&self) -> String {
         self.ui.describe()
