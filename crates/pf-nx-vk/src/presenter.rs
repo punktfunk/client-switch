@@ -14,45 +14,174 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use ash::vk;
 use pf_client_video::video_color::csc_rows;
+use pf_client_video::video_upscale::{easu_params, rcas_params, upscales, Upscale, EASU_PARAMS_LEN};
 use pf_console_app::platform::{Display, Fit, FrameReport, Refresh, Rgba};
 
 use crate::device::{GpuDevice, Target};
 use crate::output::Output;
 use crate::pacing::{Pace, Pacing};
 use crate::picture::{Picture, Planes, VideoSlot};
-use crate::pipelines::Pipelines;
+use crate::pipelines::{Pipe, Pipelines};
 use crate::timer::GpuTimer;
 use crate::ui::{UiLayer, FRAMES};
 
 /// Tonemap source peak for a PQ stream on this SDR output, in 203-nit units (~1000 nits).
 const TONEMAP_PEAK: f32 = 4.9;
 
+/// planar, two-plane, overlay, tiled, then the upscaler's picture and its upscaled picture.
+type Sets = [vk::DescriptorSet; 6];
+
 struct FrameRes {
     cmd: vk::CommandBuffer,
     fence: vk::Fence,
     /// Signalled by the acquire; waited by this frame's submit.
     ready: vk::Semaphore,
-    /// planar, two-plane, overlay, tiled.
-    sets: [vk::DescriptorSet; 4],
+    sets: Sets,
     /// The picture this frame sampled, released once its fence signals.
     in_use: Option<Arc<Picture>>,
 }
 
 /// What a stream's frame composes, as far as it sets the GPU's time for the frame: the picture's
-/// planes and size, and whether the UI layer is drawn over it.
+/// planes and size, the upscaler it goes through, and whether the UI layer is drawn over it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shape {
     planes: std::mem::Discriminant<Planes>,
     size: (u32, u32),
+    upscale: Option<Upscale>,
     ui: bool,
 }
 
 impl Shape {
-    fn of(picture: &Picture, ui: bool) -> Self {
+    fn of(picture: &Picture, upscale: Option<Upscale>, ui: bool) -> Self {
         Self {
             planes: std::mem::discriminant(&picture.planes),
             size: (picture.width, picture.height),
+            upscale,
             ui,
+        }
+    }
+}
+
+/// An image the upscaler draws into, then samples.
+struct Mid {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    framebuffer: vk::Framebuffer,
+    extent: vk::Extent2D,
+}
+
+impl Mid {
+    /// In the output's `format`, so the picture's pipelines draw into it.
+    fn new(dev: &GpuDevice, pipes: &Pipelines, format: vk::Format, (width, height): (u32, u32)) -> Result<Self> {
+        let extent = vk::Extent2D { width, height };
+        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+        let (image, memory) = crate::util::image(dev, extent, format, usage, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        let view = crate::util::view(dev, image, format)?;
+        let framebuffer = framebuffer(dev, pipes.pass_mid, view, extent)?;
+        Ok(Self {
+            image,
+            memory,
+            view,
+            framebuffer,
+            extent,
+        })
+    }
+
+    fn rect(&self) -> vk::Rect2D {
+        vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: self.extent,
+        }
+    }
+
+    /// # Safety
+    /// The device is idle and nothing uses the image afterwards.
+    unsafe fn destroy(&self, dev: &GpuDevice) {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            dev.device.destroy_framebuffer(self.framebuffer, None);
+            dev.device.destroy_image_view(self.view, None);
+            dev.device.destroy_image(self.image, None);
+            dev.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// What an [`Upscaler`] is built for. A change builds another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UpscaleShape {
+    how: Upscale,
+    /// The picture's size.
+    picture: (u32, u32),
+    /// Where the picture lands on the output, in whole pixels: x, y, width, height.
+    place: (u32, u32, u32, u32),
+}
+
+impl UpscaleShape {
+    /// `None` where the sampler keeps the picture: it does not grow on both axes, or its fit
+    /// crops it.
+    fn of(how: Upscale, fit: Fit, picture: &Picture, extent: vk::Extent2D) -> Option<Self> {
+        let v = Presenter::fitted(fit, picture.width, picture.height, extent);
+        let whole = v.x > -0.25 && v.y > -0.25;
+        let place = (
+            v.x.round() as u32,
+            v.y.round() as u32,
+            v.width.round() as u32,
+            v.height.round() as u32,
+        );
+        let scale = (
+            f64::from(place.2) / f64::from(picture.width.max(1)),
+            f64::from(place.3) / f64::from(picture.height.max(1)),
+        );
+        (whole && upscales(scale)).then_some(Self {
+            how,
+            picture: (picture.width, picture.height),
+            place,
+        })
+    }
+}
+
+/// FSR 1 between a stream's picture and the output. The picture is drawn at its own size into
+/// `frame` and upscaled from there to its place on the output. With the sharpen pass it is
+/// upscaled into `scaled` first, and that pass draws it onto the output.
+struct Upscaler {
+    shape: UpscaleShape,
+    frame: Mid,
+    scaled: Option<Mid>,
+}
+
+impl Upscaler {
+    fn new(dev: &GpuDevice, pipes: &Pipelines, format: vk::Format, shape: UpscaleShape) -> Result<Self> {
+        let frame = Mid::new(dev, pipes, format, shape.picture)?;
+        let (_, _, width, height) = shape.place;
+        let scaled = match shape.how.sharpen.then(|| Mid::new(dev, pipes, format, (width, height))) {
+            Some(Ok(mid)) => Some(mid),
+            Some(Err(e)) => {
+                // SAFETY: nothing was recorded against the image just made.
+                unsafe { frame.destroy(dev) };
+                return Err(e);
+            }
+            None => None,
+        };
+        Ok(Self { shape, frame, scaled })
+    }
+
+    /// The upscale pass's constants for a `place` in its target: x, y, width, height.
+    fn easu(&self, place: (u32, u32, u32, u32)) -> [u8; EASU_PARAMS_LEN] {
+        let (w, h) = self.shape.picture;
+        easu_params((w, h), (0.0, 0.0, f64::from(w), f64::from(h)), place)
+    }
+
+    /// # Safety
+    /// The device is idle and nothing uses the upscaler afterwards.
+    unsafe fn destroy(&self, dev: &GpuDevice) {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            self.frame.destroy(dev);
+            if let Some(scaled) = &self.scaled {
+                scaled.destroy(dev);
+            }
         }
     }
 }
@@ -92,7 +221,12 @@ pub struct Presenter {
     stream: Option<Fit>,
     last_present: Option<Instant>,
     readback: Option<Readback>,
-    readback_sets: [vk::DescriptorSet; 4],
+    readback_sets: Sets,
+    /// How a stream's picture is enlarged where the output is larger; `None` leaves it to the
+    /// sampler.
+    upscale: Option<Upscale>,
+    /// Built for the picture in hand (`ensure_upscaler`).
+    upscaler: Option<Upscaler>,
     /// The extent asked of a surface that leaves it to the caller.
     want: vk::Extent2D,
     /// The swapchain no longer matches the window: rebuild before the next acquire.
@@ -136,7 +270,7 @@ impl Presenter {
                 None,
             )
         }?;
-        let sets_needed = (FRAMES as u32 + 1) * 4;
+        let sets_needed = (FRAMES as u32 + 1) * 6;
         let sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -214,6 +348,8 @@ impl Presenter {
             last_present: None,
             readback: None,
             readback_sets,
+            upscale: None,
+            upscaler: None,
             want,
             stale: false,
             timer,
@@ -224,6 +360,12 @@ impl Presenter {
     /// How the loop meets the vblank; [`Pacing::Late`] until set.
     pub fn set_pacing(&mut self, pacing: Pacing) {
         self.pace.set(pacing);
+    }
+
+    /// How a stream's picture is enlarged where it grows on both axes: FSR 1's upscale pass,
+    /// and its sharpen pass too. `None`, the start, leaves the picture to the sampler.
+    pub fn set_upscale(&mut self, upscale: Option<Upscale>) {
+        self.upscale = upscale;
     }
 
     /// Why the platform has no vsync event; the first `presenter: paced …` line carries it.
@@ -259,6 +401,9 @@ impl Presenter {
         unsafe {
             if let Some(rb) = self.readback.take() {
                 destroy_readback(&dev, &rb);
+            }
+            if let Some(up) = self.upscaler.take() {
+                up.destroy(&dev);
             }
             for fb in self.framebuffers.drain(..) {
                 dev.device.destroy_framebuffer(fb, None);
@@ -352,19 +497,206 @@ impl Presenter {
         })
     }
 
+    /// Builds the upscaler for the picture in hand, and lets go of one the frame no longer
+    /// takes. A change waits for the device: a frame in flight samples the old images.
+    fn ensure_upscaler(&mut self) -> Result<()> {
+        let want = (self.upscale.zip(self.stream).zip(self.current.as_deref()))
+            .and_then(|((how, fit), p)| UpscaleShape::of(how, fit, p, self.output.extent));
+        if self.upscaler.as_ref().map(|u| u.shape) == want {
+            return Ok(());
+        }
+        self.wait_idle();
+        if let Some(old) = self.upscaler.take() {
+            // SAFETY: the device is idle and the presenter no longer holds the upscaler.
+            unsafe { old.destroy(&self.dev) };
+        }
+        if let Some(shape) = want {
+            self.upscaler = Some(Upscaler::new(&self.dev, &self.pipes, self.output.format, shape)?);
+            let ((w, h), (_, _, to_w, to_h)) = (shape.picture, shape.place);
+            let sharpen = if shape.how.sharpen { ", sharpened" } else { "" };
+            tracing::info!("presenter: upscaling {w}x{h} to {to_w}x{to_h}{sharpen}");
+        }
+        Ok(())
+    }
+
+    /// Draws `picture` over `viewport` with the pass its planes take. `exact`: the viewport is
+    /// the picture's size on whole pixels, so a tiled picture's luma is read one texel a pixel.
+    ///
+    /// # Safety
+    /// As [`Self::compose`], inside a render pass compatible with `pass_out`.
+    unsafe fn draw_picture(
+        &self,
+        cmd: vk::CommandBuffer,
+        sets: Sets,
+        picture: &Picture,
+        viewport: vk::Viewport,
+        exact: bool,
+    ) {
+        let dev = &self.dev.device;
+        // The pass, its set, and the words it takes after the colour rows.
+        let (pipe, set, extra, n) = match &picture.planes {
+            Planes::Three(v) => {
+                self.write_set(sets[0], v, picture.layout);
+                (&self.pipes.planar, sets[0], [0; 8], 0)
+            }
+            Planes::Two(v) => {
+                self.write_set(sets[1], v, picture.layout);
+                (&self.pipes.two_plane, sets[1], [0; 8], 0)
+            }
+            Planes::Tiled { views, pitch } => {
+                self.write_texel_set(sets[3], views);
+                let surface = [*pitch, picture.width, picture.height, u32::from(exact), 0, 0, 0, 0];
+                (&self.pipes.tiled, sets[3], surface, 4)
+            }
+            Planes::Sampled {
+                views,
+                texel,
+                chroma_row,
+            } => {
+                self.write_set(sets[1], views, picture.layout);
+                let size = [picture.width as f32, picture.height as f32, *chroma_row as f32, 0.0];
+                let mut words = [0; 8];
+                for (w, f) in words.iter_mut().zip(size.iter().chain(texel)) {
+                    *w = f.to_bits();
+                }
+                (&self.pipes.sampled, sets[1], words, 8)
+            }
+        };
+        let rows = csc_rows(picture.color, picture.depth, picture.msb_packed);
+        let mut pc = [0u32; 24];
+        for (w, r) in pc.iter_mut().zip(rows.as_flattened()) {
+            *w = r.to_bits();
+        }
+        // The output is SDR: a PQ picture is tonemapped.
+        pc[12] = if picture.color.is_pq() { 1f32 } else { 0f32 }.to_bits();
+        pc[13] = TONEMAP_PEAK.to_bits();
+        pc[14] = picture.uv_scale[0].to_bits();
+        pc[15] = picture.uv_scale[1].to_bits();
+        pc[16..].copy_from_slice(&extra);
+        let len = 16 + n;
+        let words = pc.map(u32::to_ne_bytes);
+        // SAFETY: forwarded from the caller; the set was written above and is not in flight.
+        unsafe {
+            dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
+            dev.cmd_set_viewport(cmd, 0, &[viewport]);
+            dev.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.layout, 0, &[set], &[]);
+            dev.cmd_push_constants(
+                cmd,
+                pipe.layout,
+                vk::ShaderStageFlags::FRAGMENT,
+                0,
+                &words.as_flattened()[..len * 4],
+            );
+            dev.cmd_draw(cmd, 3, 1, 0, 0);
+        }
+    }
+
+    /// Draws one pass of the upscaler over `rect`: `pipe` reading `view` through `set`, with
+    /// `params` as its constants. Leaves the scissor at `rect`.
+    ///
+    /// # Safety
+    /// As [`Self::compose`], inside a render pass compatible with `pass_out`; `view` is in
+    /// `SHADER_READ_ONLY_OPTIMAL` when the pass runs.
+    unsafe fn draw_upscale(
+        &self,
+        cmd: vk::CommandBuffer,
+        pipe: &Pipe,
+        (set, view): (vk::DescriptorSet, vk::ImageView),
+        rect: vk::Rect2D,
+        params: &[u8],
+    ) {
+        let dev = &self.dev.device;
+        self.write_set(set, &[view], vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        let viewport = vk::Viewport {
+            x: rect.offset.x as f32,
+            y: rect.offset.y as f32,
+            width: rect.extent.width as f32,
+            height: rect.extent.height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        // SAFETY: forwarded from the caller; the set was written above and is not in flight.
+        unsafe {
+            dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
+            dev.cmd_set_viewport(cmd, 0, &[viewport]);
+            dev.cmd_set_scissor(cmd, 0, &[rect]);
+            dev.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.layout, 0, &[set], &[]);
+            dev.cmd_push_constants(cmd, pipe.layout, vk::ShaderStageFlags::FRAGMENT, 0, params);
+            dev.cmd_draw(cmd, 3, 1, 0, 0);
+        }
+    }
+
+    /// Records `draw` as a pass over the whole of `mid`, then holds what follows until the
+    /// pass has written the image and moved it to its sampled layout.
+    ///
+    /// # Safety
+    /// `cmd` is recording outside a render pass, and no work in flight uses `mid`.
+    unsafe fn pass_into(&self, cmd: vk::CommandBuffer, mid: &Mid, draw: impl FnOnce()) {
+        let dev = &self.dev.device;
+        let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        // SAFETY: forwarded from the caller; the framebuffer belongs to `pass_mid`.
+        unsafe {
+            dev.cmd_begin_render_pass(
+                cmd,
+                &vk::RenderPassBeginInfo::default()
+                    .render_pass(self.pipes.pass_mid)
+                    .framebuffer(mid.framebuffer)
+                    .render_area(mid.rect()),
+                vk::SubpassContents::INLINE,
+            );
+            dev.cmd_set_scissor(cmd, 0, &[mid.rect()]);
+            draw();
+            dev.cmd_end_render_pass(cmd);
+            crate::util::barrier(
+                &self.dev,
+                cmd,
+                mid.image,
+                sampled,
+                sampled,
+                (
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                ),
+                (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ),
+            );
+        }
+    }
+
+    /// Records the upscaler's passes that come before the output's: `picture` at its own size,
+    /// and with a sharpen pass the upscaled picture too.
+    ///
+    /// # Safety
+    /// As [`Self::compose`], outside a render pass; `up` was built for `picture`.
+    unsafe fn upscale_ahead(&self, cmd: vk::CommandBuffer, sets: Sets, up: &Upscaler, picture: &Picture) {
+        let whole = vk::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: up.frame.extent.width as f32,
+            height: up.frame.extent.height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        // SAFETY: forwarded from the caller; each closure draws inside the pass `pass_into` opens.
+        unsafe {
+            self.pass_into(cmd, &up.frame, || self.draw_picture(cmd, sets, picture, whole, true));
+            if let Some(scaled) = &up.scaled {
+                let (w, h) = (scaled.extent.width, scaled.extent.height);
+                let from = (sets[4], up.frame.view);
+                self.pass_into(cmd, scaled, || {
+                    self.draw_upscale(cmd, &self.pipes.easu, from, scaled.rect(), &up.easu((0, 0, w, h)));
+                });
+            }
+        }
+    }
+
     /// Records the composition into `fb`: clear, picture, and the UI layer while it is on. A
     /// picture in place is preceded by a barrier: NVDEC wrote it outside Vulkan, and one the size
-    /// of the output has its luma read unfiltered, one texel a pixel.
+    /// of the output has its luma read unfiltered, one texel a pixel. A picture the upscaler
+    /// takes is drawn into its images first, and reaches `fb` through its last pass.
     ///
     /// # Safety
     /// `cmd` is recording, `fb` belongs to `pass`, and `sets` are not read by work in flight.
-    unsafe fn compose(
-        &self,
-        cmd: vk::CommandBuffer,
-        pass: vk::RenderPass,
-        fb: vk::Framebuffer,
-        sets: [vk::DescriptorSet; 4],
-    ) {
+    unsafe fn compose(&self, cmd: vk::CommandBuffer, pass: vk::RenderPass, fb: vk::Framebuffer, sets: Sets) {
         let extent = self.output.extent;
         let full = vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
@@ -376,7 +708,8 @@ impl Presenter {
             },
         }];
         let dev = &self.dev.device;
-        let picture = self.stream.and(self.current.as_ref());
+        let picture = self.stream.and(self.current.as_deref());
+        let up = self.upscaler.as_ref().zip(picture);
         // SAFETY: forwarded from the caller; every handle is owned by this presenter or by the
         // picture it holds for the frame.
         unsafe {
@@ -391,6 +724,9 @@ impl Presenter {
                     (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ),
                 );
             }
+            if let Some((up, picture)) = up {
+                self.upscale_ahead(cmd, sets, up, picture);
+            }
             dev.cmd_begin_render_pass(
                 cmd,
                 &vk::RenderPassBeginInfo::default()
@@ -401,61 +737,30 @@ impl Presenter {
                 vk::SubpassContents::INLINE,
             );
             dev.cmd_set_scissor(cmd, 0, &[full]);
-            if let (Some(fit), Some(picture)) = (self.stream, picture) {
-                // The pass, its set, and the words it takes after the colour rows.
-                let (pipe, set, extra, n) = match &picture.planes {
-                    Planes::Three(v) => {
-                        self.write_set(sets[0], v, picture.layout);
-                        (&self.pipes.planar, sets[0], [0; 8], 0)
-                    }
-                    Planes::Two(v) => {
-                        self.write_set(sets[1], v, picture.layout);
-                        (&self.pipes.two_plane, sets[1], [0; 8], 0)
-                    }
-                    Planes::Tiled { views, pitch } => {
-                        self.write_texel_set(sets[3], views);
-                        let exact = (picture.width, picture.height) == (extent.width, extent.height);
-                        let surface = [*pitch, picture.width, picture.height, u32::from(exact), 0, 0, 0, 0];
-                        (&self.pipes.tiled, sets[3], surface, 4)
-                    }
-                    Planes::Sampled {
-                        views,
-                        texel,
-                        chroma_row,
-                    } => {
-                        self.write_set(sets[1], views, picture.layout);
-                        let size = [picture.width as f32, picture.height as f32, *chroma_row as f32, 0.0];
-                        let mut words = [0; 8];
-                        for (w, f) in words.iter_mut().zip(size.iter().chain(texel)) {
-                            *w = f.to_bits();
-                        }
-                        (&self.pipes.sampled, sets[1], words, 8)
-                    }
+            if let Some((up, _)) = up {
+                let (x, y, width, height) = up.shape.place;
+                let rect = vk::Rect2D {
+                    offset: vk::Offset2D {
+                        x: x as i32,
+                        y: y as i32,
+                    },
+                    extent: vk::Extent2D { width, height },
                 };
-                let rows = csc_rows(picture.color, picture.depth, picture.msb_packed);
-                let mut pc = [0u32; 24];
-                for (w, r) in pc.iter_mut().zip(rows.as_flattened()) {
-                    *w = r.to_bits();
+                match &up.scaled {
+                    Some(scaled) => {
+                        let from = (sets[5], scaled.view);
+                        self.draw_upscale(cmd, &self.pipes.rcas, from, rect, &rcas_params((x, y)));
+                    }
+                    None => {
+                        let from = (sets[4], up.frame.view);
+                        self.draw_upscale(cmd, &self.pipes.easu, from, rect, &up.easu(up.shape.place));
+                    }
                 }
-                // The output is SDR: a PQ picture is tonemapped.
-                pc[12] = if picture.color.is_pq() { 1f32 } else { 0f32 }.to_bits();
-                pc[13] = TONEMAP_PEAK.to_bits();
-                pc[14] = picture.uv_scale[0].to_bits();
-                pc[15] = picture.uv_scale[1].to_bits();
-                pc[16..].copy_from_slice(&extra);
-                let len = 16 + n;
-                let words = pc.map(u32::to_ne_bytes);
-                dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.pipeline);
-                dev.cmd_set_viewport(cmd, 0, &[Self::fitted(fit, picture.width, picture.height, extent)]);
-                dev.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, pipe.layout, 0, &[set], &[]);
-                dev.cmd_push_constants(
-                    cmd,
-                    pipe.layout,
-                    vk::ShaderStageFlags::FRAGMENT,
-                    0,
-                    &words.as_flattened()[..len * 4],
-                );
-                dev.cmd_draw(cmd, 3, 1, 0, 0);
+                dev.cmd_set_scissor(cmd, 0, &[full]);
+            } else if let (Some(fit), Some(picture)) = (self.stream, picture) {
+                let exact = (picture.width, picture.height) == (extent.width, extent.height);
+                let viewport = Self::fitted(fit, picture.width, picture.height, extent);
+                self.draw_picture(cmd, sets, picture, viewport, exact);
             }
             if self.ui_on {
                 self.write_set(sets[2], &[self.ui.view()], vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
@@ -662,10 +967,12 @@ impl Display for Presenter {
             report.overflow = drops.overflow;
         }
         self.frames[f].in_use = self.current.clone();
+        self.ensure_upscaler()?;
+        let upscale = self.upscaler.as_ref().map(|u| u.shape.how);
         let shape = self
             .stream
             .and(self.current.as_deref())
-            .map(|p| Shape::of(p, self.ui_on));
+            .map(|p| Shape::of(p, upscale, self.ui_on));
         if shape != self.shape {
             self.shape = shape;
             self.pace.reset_gpu();
@@ -772,6 +1079,7 @@ impl Display for Presenter {
 
     fn read_back(&mut self) -> Result<Option<Rgba>> {
         self.ensure_readback()?;
+        self.ensure_upscaler()?;
         self.wait_idle();
         let rb = self.readback.as_ref().expect("just ensured");
         let extent = self.output.extent;
@@ -866,6 +1174,9 @@ impl Drop for Presenter {
             if let Some(rb) = self.readback.take() {
                 destroy_readback(dev, &rb);
             }
+            if let Some(up) = self.upscaler.take() {
+                up.destroy(dev);
+            }
             self.ui.destroy(dev);
             if let Some(t) = &self.timer {
                 t.destroy(dev);
@@ -902,13 +1213,15 @@ unsafe fn destroy_readback(dev: &GpuDevice, rb: &Readback) {
     }
 }
 
-/// One planar, two-plane, overlay and tiled set from `pool`, freed with it.
-fn alloc_sets(dev: &GpuDevice, pool: vk::DescriptorPool, pipes: &Pipelines) -> Result<[vk::DescriptorSet; 4]> {
+/// One set of each kind a frame binds ([`Sets`]) from `pool`, freed with it.
+fn alloc_sets(dev: &GpuDevice, pool: vk::DescriptorPool, pipes: &Pipelines) -> Result<Sets> {
     let layouts = [
         pipes.planar.set_layout,
         pipes.two_plane.set_layout,
         pipes.overlay.set_layout,
         pipes.tiled.set_layout,
+        pipes.easu.set_layout,
+        pipes.rcas.set_layout,
     ];
     // SAFETY: the pool and layouts are live; the sets are freed with the pool.
     let sets = unsafe {
@@ -918,7 +1231,7 @@ fn alloc_sets(dev: &GpuDevice, pool: vk::DescriptorPool, pipes: &Pipelines) -> R
                 .set_layouts(&layouts),
         )
     }?;
-    Ok([sets[0], sets[1], sets[2], sets[3]])
+    Ok([sets[0], sets[1], sets[2], sets[3], sets[4], sets[5]])
 }
 
 fn semaphore(dev: &GpuDevice) -> Result<vk::Semaphore> {
