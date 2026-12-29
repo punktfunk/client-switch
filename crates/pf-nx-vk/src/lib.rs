@@ -23,6 +23,7 @@ pub mod util;
 pub use device::{GpuDevice, Target, Vsync};
 pub use in_place::{Check, InPlace, TiledSurface};
 pub use pacing::Pacing;
+pub use pf_client_video::video_upscale::Upscale;
 pub use picture::{Drops, Nv12Upload, Picture, Planes, StagingPlanes, VideoSlot};
 pub use presenter::Presenter;
 #[cfg(feature = "pyrowave")]

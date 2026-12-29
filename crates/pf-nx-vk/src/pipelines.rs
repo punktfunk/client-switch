@@ -1,12 +1,13 @@
 //! The render passes and the pipelines a frame uses: planar CSC (`PyroWave`), two-plane CSC (the
-//! NV12 upload), tiled and sampled CSC (NV12 in place) and the UI layer's premultiplied blit. The
-//! two in-place ones are this crate's (`shaders/nv12_tiled.frag`, `shaders/nv12_sampled.frag`),
-//! with the same colour rows; the rest are the desktop presenter's committed SPIR-V
-//! (`pf_client_video::video_csc_spv`).
+//! NV12 upload), tiled and sampled CSC (NV12 in place), the upscaler's two passes and the UI
+//! layer's premultiplied blit. The two in-place ones are this crate's
+//! (`shaders/nv12_tiled.frag`, `shaders/nv12_sampled.frag`), with the same colour rows; the rest
+//! are the desktop presenter's committed SPIR-V (`pf_client_video::video_csc_spv`).
 
 use anyhow::{anyhow, Result};
 use ash::vk;
 use pf_client_video::video_csc_spv as spv;
+use pf_client_video::video_upscale::{EASU_PARAMS_LEN, RCAS_PARAMS_LEN};
 
 use crate::device::GpuDevice;
 
@@ -36,6 +37,9 @@ pub struct Pipelines {
     /// `pass_out` without the clear, for a frame whose picture covers the whole image.
     /// Compatible with `pass_out`.
     pub pass_cover: vk::RenderPass,
+    /// Into an upscale intermediate: nothing loaded, left for sampling. Compatible with
+    /// `pass_out`, so the picture's pipelines draw into it.
+    pub pass_mid: vk::RenderPass,
     pub sampler: vk::Sampler,
     pub planar: Pipe,
     pub two_plane: Pipe,
@@ -43,6 +47,9 @@ pub struct Pipelines {
     pub tiled: Pipe,
     /// Two images over a decoder's surface. Its sets are `two_plane`'s, the layouts being alike.
     pub sampled: Pipe,
+    /// FSR 1's upscale pass and its sharpen pass, one image each (`presenter::Upscaler`).
+    pub easu: Pipe,
+    pub rcas: Pipe,
     pub overlay: Pipe,
 }
 
@@ -54,6 +61,9 @@ impl Pipelines {
         let pass_out = render_pass(dev, format, out_layout, clear)?;
         let pass_read = render_pass(dev, format, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, clear)?;
         let pass_cover = render_pass(dev, format, out_layout, vk::AttachmentLoadOp::DONT_CARE)?;
+        let sampled_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let pass_mid = render_pass(dev, format, sampled_layout, vk::AttachmentLoadOp::DONT_CARE)?;
+        let (easu_push, rcas_push) = (EASU_PARAMS_LEN as u32, RCAS_PARAMS_LEN as u32);
         let image = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
         Ok(Self {
             planar: pipe(
@@ -87,10 +97,13 @@ impl Pipelines {
                 SAMPLED_FRAG,
                 false,
             )?,
+            easu: pipe(dev, pass_out, sampler, 1, image, easu_push, spv::EASU_FRAG, false)?,
+            rcas: pipe(dev, pass_out, sampler, 1, image, rcas_push, spv::RCAS_FRAG, false)?,
             overlay: pipe(dev, pass_out, sampler, 1, image, 0, spv::OVERLAY_FRAG, true)?,
             pass_out,
             pass_read,
             pass_cover,
+            pass_mid,
             sampler,
         })
     }
@@ -100,7 +113,8 @@ impl Pipelines {
     pub unsafe fn destroy(&self, dev: &GpuDevice) {
         // SAFETY: the caller guarantees the device is idle; every handle is owned here.
         unsafe {
-            for p in [&self.planar, &self.two_plane, &self.tiled, &self.sampled, &self.overlay] {
+            let picture = [&self.planar, &self.two_plane, &self.tiled, &self.sampled];
+            for p in picture.into_iter().chain([&self.easu, &self.rcas, &self.overlay]) {
                 dev.device.destroy_pipeline(p.pipeline, None);
                 dev.device.destroy_pipeline_layout(p.layout, None);
                 dev.device.destroy_descriptor_set_layout(p.set_layout, None);
@@ -108,6 +122,7 @@ impl Pipelines {
             dev.device.destroy_render_pass(self.pass_out, None);
             dev.device.destroy_render_pass(self.pass_read, None);
             dev.device.destroy_render_pass(self.pass_cover, None);
+            dev.device.destroy_render_pass(self.pass_mid, None);
             dev.device.destroy_sampler(self.sampler, None);
         }
     }
