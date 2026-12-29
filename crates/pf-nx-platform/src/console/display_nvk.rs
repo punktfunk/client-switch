@@ -84,6 +84,10 @@ impl Display for NvkDisplay {
         self.presenter.set_ui_layer(on);
     }
 
+    fn set_sharpen(&mut self, on: bool) {
+        self.presenter.set_sharpen(on);
+    }
+
     fn read_back(&mut self) -> Result<Option<Rgba>> {
         self.presenter.read_back()
     }

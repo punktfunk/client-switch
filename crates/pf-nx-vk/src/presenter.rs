@@ -1094,6 +1094,10 @@ impl Display for Presenter {
         self.ui_on = on;
     }
 
+    fn set_sharpen(&mut self, on: bool) {
+        self.set_upscale(on.then_some(Upscale { sharpen: true }));
+    }
+
     fn read_back(&mut self) -> Result<Option<Rgba>> {
         self.ensure_readback()?;
         self.ensure_upscaler()?;
