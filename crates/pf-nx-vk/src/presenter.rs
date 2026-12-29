@@ -116,11 +116,14 @@ struct UpscaleShape {
     picture: (u32, u32),
     /// Where the picture lands on the output, in whole pixels: x, y, width, height.
     place: (u32, u32, u32, u32),
+    /// The picture grows on both axes. Otherwise it lands at its own size, and only the
+    /// sharpen pass runs.
+    grows: bool,
 }
 
 impl UpscaleShape {
-    /// `None` where the sampler keeps the picture: it does not grow on both axes, or its fit
-    /// crops it.
+    /// `None` where the sampler keeps the picture: its fit crops it, it shrinks or grows on
+    /// one axis only, or it lands at its own size and `how` has no sharpen pass.
     fn of(how: Upscale, fit: Fit, picture: &Picture, extent: vk::Extent2D) -> Option<Self> {
         let v = Presenter::fitted(fit, picture.width, picture.height, extent);
         let whole = v.x > -0.25 && v.y > -0.25;
@@ -134,17 +137,21 @@ impl UpscaleShape {
             f64::from(place.2) / f64::from(picture.width.max(1)),
             f64::from(place.3) / f64::from(picture.height.max(1)),
         );
-        (whole && upscales(scale)).then_some(Self {
+        let grows = upscales(scale);
+        let same = (place.2, place.3) == (picture.width, picture.height);
+        (whole && (grows || (how.sharpen && same))).then_some(Self {
             how,
             picture: (picture.width, picture.height),
             place,
+            grows,
         })
     }
 }
 
 /// FSR 1 between a stream's picture and the output. The picture is drawn at its own size into
 /// `frame` and upscaled from there to its place on the output. With the sharpen pass it is
-/// upscaled into `scaled` first, and that pass draws it onto the output.
+/// upscaled into `scaled` first, and that pass draws it onto the output. A picture that
+/// lands at its own size has no `scaled`: the sharpen pass reads `frame`.
 struct Upscaler {
     shape: UpscaleShape,
     frame: Mid,
@@ -155,7 +162,8 @@ impl Upscaler {
     fn new(dev: &GpuDevice, pipes: &Pipelines, format: vk::Format, shape: UpscaleShape) -> Result<Self> {
         let frame = Mid::new(dev, pipes, format, shape.picture)?;
         let (_, _, width, height) = shape.place;
-        let scaled = match shape.how.sharpen.then(|| Mid::new(dev, pipes, format, (width, height))) {
+        let both = shape.how.sharpen && shape.grows;
+        let scaled = match both.then(|| Mid::new(dev, pipes, format, (width, height))) {
             Some(Ok(mid)) => Some(mid),
             Some(Err(e)) => {
                 // SAFETY: nothing was recorded against the image just made.
@@ -363,7 +371,8 @@ impl Presenter {
     }
 
     /// How a stream's picture is enlarged where it grows on both axes: FSR 1's upscale pass,
-    /// and its sharpen pass too. `None`, the start, leaves the picture to the sampler.
+    /// and its sharpen pass too. With the sharpen pass, a picture the size of the output is
+    /// sharpened as well. `None`, the start, leaves the picture to the sampler.
     pub fn set_upscale(&mut self, upscale: Option<Upscale>) {
         self.upscale = upscale;
     }
@@ -514,7 +523,11 @@ impl Presenter {
             self.upscaler = Some(Upscaler::new(&self.dev, &self.pipes, self.output.format, shape)?);
             let ((w, h), (_, _, to_w, to_h)) = (shape.picture, shape.place);
             let sharpen = if shape.how.sharpen { ", sharpened" } else { "" };
-            tracing::info!("presenter: upscaling {w}x{h} to {to_w}x{to_h}{sharpen}");
+            if shape.grows {
+                tracing::info!("presenter: upscaling {w}x{h} to {to_w}x{to_h}{sharpen}");
+            } else {
+                tracing::info!("presenter: sharpening {w}x{h}");
+            }
         }
         Ok(())
     }
@@ -746,14 +759,18 @@ impl Presenter {
                     },
                     extent: vk::Extent2D { width, height },
                 };
-                match &up.scaled {
-                    Some(scaled) => {
+                match (&up.scaled, up.shape.grows) {
+                    (Some(scaled), _) => {
                         let from = (sets[5], scaled.view);
                         self.draw_upscale(cmd, &self.pipes.rcas, from, rect, &rcas_params((x, y)));
                     }
-                    None => {
+                    (None, true) => {
                         let from = (sets[4], up.frame.view);
                         self.draw_upscale(cmd, &self.pipes.easu, from, rect, &up.easu(up.shape.place));
+                    }
+                    (None, false) => {
+                        let from = (sets[4], up.frame.view);
+                        self.draw_upscale(cmd, &self.pipes.rcas, from, rect, &rcas_params((x, y)));
                     }
                 }
                 dev.cmd_set_scissor(cmd, 0, &[full]);

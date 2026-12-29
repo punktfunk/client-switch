@@ -1,5 +1,5 @@
 //! The upscaler on lavapipe, against the same picture through the sampler: a flat picture comes
-//! out the same, bars included, and a hard edge differs only at the edge.
+//! out the same, bars included, and an edge differs only at the edge.
 #![cfg(target_os = "linux")]
 
 use std::sync::atomic::AtomicI64;
@@ -35,16 +35,16 @@ fn spec() -> StreamSpec {
     }
 }
 
-/// A flat picture and one black left of its middle column and white from it on, drawn onto
-/// the output with `upscale`. `None` (said) on a box without Vulkan.
-fn draw(upscale: Option<Upscale>) -> Option<[Vec<u8>; 2]> {
+/// A flat picture and one of luma `edge.0` left of its middle column and `edge.1` from it
+/// on, drawn onto an output of `out` with `upscale`. `None` (said) on a box without Vulkan.
+fn draw(upscale: Option<Upscale>, out: (u32, u32), edge: (u8, u8)) -> Option<[Vec<u8>; 2]> {
     // SAFETY: loads the system's Vulkan loader; nothing else in the test holds it.
     let entry = unsafe { ash::Entry::load() }
         .inspect_err(|e| eprintln!("no Vulkan loader: skipped ({e})"))
         .ok()?;
     let target = Target::Offscreen {
-        width: OUT.0,
-        height: OUT.1,
+        width: out.0,
+        height: out.1,
     };
     let dev = GpuDevice::new(entry, target)
         .inspect_err(|e| eprintln!("no Vulkan device: skipped ({e:#})"))
@@ -55,7 +55,7 @@ fn draw(upscale: Option<Upscale>) -> Option<[Vec<u8>; 2]> {
     presenter.set_stream(true, Fit::Contain);
     presenter.set_upscale(upscale);
     let mut upload = Nv12Upload::new(dev, slot, &spec()).expect("upload");
-    let pictures: [&dyn Fn(u32) -> u8; 2] = [&|_| 126, &|x| if x < W / 2 { 16 } else { 235 }];
+    let pictures: [&dyn Fn(u32) -> u8; 2] = [&|_| 126, &|x| if x < W / 2 { edge.0 } else { edge.1 }];
     let drawn = pictures.map(|luma| {
         let planes = upload.stage().expect("stage");
         for row in planes.y.chunks_mut(planes.y_stride).take(H as usize) {
@@ -74,28 +74,56 @@ fn draw(upscale: Option<Upscale>) -> Option<[Vec<u8>; 2]> {
     Some(drawn)
 }
 
-/// The largest difference between two renders over the output columns `keep` picks.
-fn max_diff(a: &[u8], b: &[u8], keep: impl Fn(u32) -> bool) -> u8 {
+/// The largest difference between two renders `width` wide, over the output columns `keep`
+/// picks.
+fn max_diff(a: &[u8], b: &[u8], width: u32, keep: impl Fn(u32) -> bool) -> u8 {
     assert_eq!(a.len(), b.len());
-    let columns = (0..a.len()).filter(|i| keep((*i as u32 / 4) % OUT.0));
+    let columns = (0..a.len()).filter(|i| keep((*i as u32 / 4) % width));
     columns.map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
 }
 
 #[test]
 fn the_upscaler_keeps_a_flat_picture_and_redraws_only_an_edge() {
-    let Some([flat, edge]) = draw(None) else {
+    let hard = (16, 235);
+    let Some([flat, edge]) = draw(None, OUT, hard) else {
         return;
     };
     // The picture's middle column lands on output column `W`.
     let near = |x: u32| x.abs_diff(W) <= 6;
     for sharpen in [false, true] {
-        let [up_flat, up_edge] = draw(Some(Upscale { sharpen })).expect("the device a moment ago");
-        let differ = max_diff(&flat, &up_flat, |_| true);
+        let [up_flat, up_edge] = draw(Some(Upscale { sharpen }), OUT, hard).expect("the device a moment ago");
+        let differ = max_diff(&flat, &up_flat, OUT.0, |_| true);
         assert!(differ <= 2, "sharpen {sharpen}: a flat picture differs by {differ}");
-        let away = max_diff(&edge, &up_edge, |x| !near(x));
+        let away = max_diff(&edge, &up_edge, OUT.0, |x| !near(x));
         assert!(away <= 2, "sharpen {sharpen}: differs by {away} away from the edge");
-        let at = max_diff(&edge, &up_edge, near);
+        let at = max_diff(&edge, &up_edge, OUT.0, near);
         eprintln!("sharpen {sharpen}: differs by {at} at the edge");
         assert!(at > 8, "sharpen {sharpen}: the edge is the sampler's, differs by {at}");
     }
+}
+
+/// A picture the size of the output goes through the sharpen pass alone. The edge is between
+/// two greys: the pass leaves one between black and white as it is.
+#[test]
+fn a_picture_the_size_of_the_output_is_sharpened_and_not_upscaled() {
+    let (out, greys) = ((W, H), (90, 160));
+    let Some([flat, edge]) = draw(None, out, greys) else {
+        return;
+    };
+    let near = |x: u32| x.abs_diff(W / 2) <= 2;
+    let draw = |sharpen| draw(Some(Upscale { sharpen }), out, greys).expect("the device a moment ago");
+    let [up_flat, up_edge] = draw(true);
+    let differ = max_diff(&flat, &up_flat, W, |_| true);
+    assert!(differ <= 2, "a flat picture differs by {differ}");
+    let away = max_diff(&edge, &up_edge, W, |x| !near(x));
+    assert!(away <= 2, "differs by {away} away from the edge");
+    let at = max_diff(&edge, &up_edge, W, near);
+    eprintln!("sharpened at its own size: differs by {at} at the edge");
+    assert!(at > 4, "the edge is the sampler's, differs by {at}");
+    let [_, plain] = draw(false);
+    assert_eq!(
+        max_diff(&edge, &plain, W, |_| true),
+        0,
+        "no sharpen pass: the sampler's"
+    );
 }
