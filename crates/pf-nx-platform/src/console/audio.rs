@@ -8,6 +8,9 @@ use pf_nx_sys::audout;
 /// One 5 ms Opus frame at 48 kHz.
 const GRAIN_FRAMES: usize = 240;
 const BUFFERS: usize = 4;
+/// What a stream gains in handheld, +6 dB. Games are mixed to about -24 LKFS for a TV and to -18
+/// for a portable.
+const HANDHELD_GAIN: f32 = 2.0;
 
 pub struct NxAudio;
 
@@ -60,5 +63,13 @@ impl AudioPort for Port {
 
     fn queued_frames(&self) -> usize {
         self.out.queued_frames()
+    }
+
+    fn stream_gain(&self) -> f32 {
+        if super::docked() {
+            1.0
+        } else {
+            HANDHELD_GAIN
+        }
     }
 }
