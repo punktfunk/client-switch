@@ -1,27 +1,46 @@
 punktfunk for the Nintendo Switch: stream games from your PC to a Switch 1 running Atmosphère.
 
-## What's new in 1.5.0
+Works with Punktfunk 0.49.0 and newer hosts. Built on Punktfunk 1.0.0.
 
-- **No log writes during a stream.** The app wrote its log to the SD card while it streamed. In
-  docked play over the dock's LAN port, pictures were lost and the stream froze for up to half a
-  second about every two minutes, right after those writes. The log is now written when the
-  stream ends.
-- **Less crackling.** When a network delivers sound late and in clumps, the app now keeps more of
-  it in reserve instead of patching the gaps. On such a network sound plays a little later.
-- **Shortcuts reach the game.** An F-key or Shift + Tab from Quick Actions, or from a controller
-  shortcut, now stays down for 50 ms. A game that reads its keys once a frame never saw it before.
-- **One pairing for every address.** Add a paired PC by a second address, such as its VPN one, and
-  it joins the card you have, with no second PIN. The card's Edit page lists its addresses, and
-  you can add or remove one there.
-- **Back to your game.** A game this console left running leads the library in a Running row, and
-  opening it resumes it. The Running badge now goes away when the game has closed.
-- **A game's own settings apply.** Starting a game now uses the settings you gave that game.
-- **No phantom controller.** Unplugging a controller right after a shortcut could leave the PC with
-  a controller nobody holds.
-- **Tidier menus.** Buttons and sliders are easier to hit by touch, long texts wrap inside the
-  screen, and the keyboard's prompt is in your language.
+## Before you update
 
-Earlier versions: [1.4.0](https://github.com/punktfunk/client-switch/releases/tag/v1.4.0),
+- **The host needs 0.49.0 or newer.** A host older than that no longer answers this app. Update
+  the host first.
+- **You may have to pair again.** If this console last streamed with version 1.3.1 or older, or
+  while the host was older than 0.49.0, pair it once more with the host's PIN.
+- **Request access needs a 1.0.0 host.** With a 0.49 host, pair with the PIN.
+
+## What's new in 1.6.0
+
+- **A new controller interface.** **Home** shows your games in rows: what you played last, what
+  you haven't played yet, what was added recently. **Games** has a search and filters, and every
+  game and every host has a page of its own.
+- **A menu over the stream.** The middle of the quick actions opens every action, sorted into
+  tabs, with resolution, bitrate and latency at the top.
+- **Louder in handheld.** A stream plays at twice its level on the console's speakers and on
+  headphones. Docked it stays as the host sends it.
+- **Sharpening.** An advanced setting under **Display** that sharpens the picture. Docked, a
+  stream smaller than the TV's picture is also upscaled first. It starts off, and uses more power
+  when on.
+- **Render scale.** Above 1× the host draws a larger picture and scales it down before it sends
+  it, which is sharper on the 720p screen and costs the host's graphics card, not your Wi-Fi.
+- **Battery in the statistics.** A full-screen stream covers the console's own battery icon. The
+  detailed statistics now show the charge, charts of the last minute and how busy the host is.
+- **Menus you can feel and hear.** A Joy-Con or Pro Controller answers each action with its own
+  vibration. **Menu sounds** adds **Click** and seven sets from **Tape** to **Signal**.
+  **Controller rumble** turns vibration off, in a stream and in the menus.
+- **How to leave a stream.** The first seconds of a stream name the buttons for the quick actions
+  and for leaving. **Exit hint** turns that off.
+- **Take over a profile in use.** Pick a profile that another device is streaming, and the app
+  asks whether to play here instead. The game keeps running and moves to the Switch. Needs a
+  1.0.0 host.
+
+This build passed its automated tests. We have not run it on a console ourselves. If something
+is wrong, [1.5.0](https://github.com/punktfunk/client-switch/releases/tag/v1.5.0) is still there;
+please [open an issue](https://github.com/punktfunk/client-switch/issues).
+
+Earlier versions: [1.5.0](https://github.com/punktfunk/client-switch/releases/tag/v1.5.0),
+[1.4.0](https://github.com/punktfunk/client-switch/releases/tag/v1.4.0),
 [1.3.1](https://github.com/punktfunk/client-switch/releases/tag/v1.3.1),
 [1.3.0](https://github.com/punktfunk/client-switch/releases/tag/v1.3.0),
 [1.2.0](https://github.com/punktfunk/client-switch/releases/tag/v1.2.0),
